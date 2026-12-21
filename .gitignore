@@ -21,3 +21,7 @@ Thumbs.db
 
 # Certificates - private key must never be committed
 certs/*.key
+
+
+# Generated synthetic data - reproducible from generate_all.py, never commit
+src/data_generation/output/
