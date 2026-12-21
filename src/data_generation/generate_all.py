@@ -40,13 +40,13 @@ log = logging.getLogger(__name__)
 
 # ── Constants ─────────────────────────────────────────────────────────────────
 START_DATE        = date(2026, 1, 1)
-END_DATE          = date(2026, 3, 31)
-NUM_SUBSCRIBERS   = 10_000
-NUM_DEALERS       = 500
-NUM_ACTIVATIONS   = 12_000
+END_DATE          = date(2026, 2, 10)
+NUM_SUBSCRIBERS   = 1_000
+NUM_DEALERS       = 150
+NUM_ACTIVATIONS   = 500
 NUM_NETWORK_DAYS  = 90
-EVENTS_PER_DAY    = 22_000
-RECHARGE_PER_DAY  = 8_900
+EVENTS_PER_DAY    = 12_000
+RECHARGE_PER_DAY  = 5_000
 BILLING_PER_DAY   = 20_000
 
 # SIM Box fraud injection
@@ -138,7 +138,7 @@ def generate_subscribers() -> list[dict]:
             "MSISDN__c":                msisdn,
             "Subscriber_Segment__c":    segments[i],
             "Tariff_Plan_ID__c":        random.choice(TARIFF_PLANS),
-            "Home_LGA_Code__c":         lga[:10],
+            "Home_LGA_Code__c":         lga,
             "Home_State_Code__c":       state_code[:5],
             "Activation_Date__c":       str(random_date(date(2021,1,1), END_DATE)),
             "Status__c":                statuses[i],
@@ -178,7 +178,7 @@ def generate_dealers() -> list[dict]:
             "Name":                 f"DLR{str(i+1).zfill(4)}",
             "Dealer_Name__c":       fake.company(),
             "Dealer_Type__c":       types[i],
-            "LGA_Code__c":          lga[:10],
+            "LGA_Code__c":          lga,
             "State_Code__c":        state_code[:5],
             "Commission_Tier__c":   tier,
             "Commission_Rate__c":   rates[tier],
@@ -206,7 +206,7 @@ def generate_activations(subscribers: list, dealers: list) -> list[dict]:
             "Name":                         f"ACT{str(i+1).zfill(7)}",
             "Subscriber_ID__c":             sub["Name"],
             "Dealer_ID__c":                 dealer["Name"],
-            "LGA_Code__c":                  lga[:10],
+            "LGA_Code__c":                  lga,
             "State_Code__c":                state_code[:5],
             "SIM_Type__c":                  sub["Subscriber_Segment__c"],
             "Activation_Commission_NGN__c": commission_base[tier] + random.randint(-50, 50),
@@ -377,7 +377,11 @@ def push_to_salesforce(subscribers: list, dealers: list, activations: list):
         for i in range(0, total, batch_size):
             batch = records[i:i + batch_size]
             result = getattr(sf.bulk, obj_name).insert(batch)
-            inserted += len([r for r in result if r.get("success")])
+            batch_success = len([r for r in result if r.get("success")])
+            inserted += batch_success
+            if batch_success < len(batch):
+                failed = [r for r in result if not r.get("success")]
+                log.warning(f"{obj_name}: {len(failed)} failures in this batch — first error: {failed[0].get('errors')}")
             log.info(f"{obj_name}: {inserted}/{total} inserted")
         log.info(f"✅ {obj_name}: {inserted} records loaded")
 
@@ -446,7 +450,8 @@ def push_to_neon(network_events: pd.DataFrame, recharge_events: pd.DataFrame):
     nos_cols = ["session_id","cdr_id","msisdn_hash","event_type","origin_cell_id",
                 "destination_msisdn_hash","event_date","event_start_ts",
                 "duration_seconds","data_volume_kb","state_code","is_sim_box","firmware_version"]
-    nos_data = [tuple(row) for row in network_events[nos_cols].values]
+    nos_df = network_events[nos_cols].where(pd.notnull(network_events[nos_cols]), None)
+    nos_data = [tuple(row) for row in nos_df.values]
     execute_batch(cur,
         """INSERT INTO ncon_nos.network_events
            (session_id,cdr_id,msisdn_hash,event_type,origin_cell_id,
@@ -461,7 +466,8 @@ def push_to_neon(network_events: pd.DataFrame, recharge_events: pd.DataFrame):
     log.info("Loading recharge events to Neon...")
     rvms_cols = ["event_id","op_type","msisdn_hash","event_type","voucher_pin_hash",
                  "redemption_cell_id","amount_ngn","bundle_type","event_date","event_ts","state_code"]
-    rvms_data = [tuple(row) for row in recharge_events[rvms_cols].values]
+    rvms_df = recharge_events[rvms_cols].where(pd.notnull(recharge_events[rvms_cols]), None)
+    rvms_data = [tuple(row) for row in rvms_df.values]
     execute_batch(cur,
         """INSERT INTO ncon_rvms.recharge_events
            (event_id,op_type,msisdn_hash,event_type,voucher_pin_hash,
