@@ -49,7 +49,8 @@ RECHARGE_PER_DAY  = 5_000
 BILLING_PER_DAY   = 20_000
 
 # SIM Box fraud injection
-SIM_BOX_COUNT     = 50
+SIM_BOX_COUNT     = 5
+HEAVY_USER_COUNT  = 3      # legitimate enterprise lines that also exceed 200 calls/day
 ON_NET_SHARE      = 0.40   # share of calls/SMS whose other party is also a Kaelo subscriber
 UNBILLED_RATE     = 0.08   # 8% of billable (MO) events have no billing record
 DORMANT_DEALERS   = 15     # dealers with >30% dormant activations
@@ -96,6 +97,9 @@ TARIFF_RATES = {
 }
 TARIFF_EFFECTIVE_FROM = date(2021, 1, 1)
 TARIFF_PLANS = list(TARIFF_RATES)
+
+# Relative activity of ordinary subscribers by hour of day, 00:00 to 23:00
+HOUR_WEIGHTS = [1, 1, 1, 1, 1, 2, 4, 6, 8, 9, 9, 9, 9, 9, 8, 8, 9, 10, 10, 9, 8, 6, 4, 2]
 EVENT_TYPES  = ["VOICE_CALL", "DATA_SESSION", "SMS"]
 BUNDLE_TYPES = ["500MB", "1GB", "2GB", "5GB", "10GB", None]
 
@@ -182,6 +186,55 @@ def rated_amount(rate: dict, duration_seconds: int, data_volume_kb: float) -> fl
     return round(units * rate["rate_ngn"], 2)
 
 
+def random_time(rng: random.Random, day: date) -> datetime:
+    """A time of day weighted towards waking hours."""
+    hour = rng.choices(range(24), weights=HOUR_WEIGHTS)[0]
+    return datetime(day.year, day.month, day.day, hour, rng.randint(0, 59), rng.randint(0, 59))
+
+
+def with_directions(rng: random.Random, count: int, mt_share: float) -> list[str]:
+    """An exact MT share in random order, so no single day drifts past a threshold by chance."""
+    mt = round(count * mt_share)
+    directions = ["MT"] * mt + ["MO"] * (count - mt)
+    rng.shuffle(directions)
+    return directions
+
+
+def sim_box_day(rng: random.Random, day: date) -> list[tuple]:
+    """A machine: 220-280 calls, almost none incoming, one back-to-back burst in nearly every hour."""
+    count = rng.randint(220, 280)
+    hours = sorted(rng.sample(range(24), rng.randint(22, 24)))
+    per_hour, extra = divmod(count, len(hours))
+    directions = iter(with_directions(rng, count, 0.02))
+    calls = []
+    for i, hour in enumerate(hours):
+        # Longest burst is 13 calls x (90s + 15s), under 23 minutes, so it stays inside the hour
+        start = datetime(day.year, day.month, day.day, hour, rng.randint(0, 35), rng.randint(0, 59))
+        for _ in range(per_hour + (i < extra)):
+            duration = rng.randint(20, 90)
+            calls.append(("VOICE_CALL", next(directions), start, duration))
+            start += timedelta(seconds=duration + rng.randint(2, 15))
+    return calls
+
+
+def heavy_user_day(rng: random.Random, day: date) -> list[tuple]:
+    """A legitimate enterprise line: SIM box volume, but two-way, daytime and not in bursts."""
+    count = rng.randint(210, 250)
+    opening = datetime(day.year, day.month, day.day, 7)
+    return [
+        ("VOICE_CALL", direction, opening + timedelta(seconds=rng.randint(0, 13 * 3600 - 1)), rng.randint(30, 300))
+        for direction in with_directions(rng, count, 0.40)
+    ]
+
+
+def ordinary_event(rng: random.Random, day: date) -> tuple:
+    event_type = rng.choice(EVENT_TYPES)
+    # Data sessions are always started by the subscriber, so they are MO
+    direction  = "MT" if event_type != "DATA_SESSION" and rng.random() < 0.45 else "MO"
+    duration   = rng.randint(10, 3600) if event_type != "SMS" else 0
+    return event_type, direction, random_time(rng, day), duration
+
+
 class SubscriberPool:
     """The CRM subscribers allowed to generate usage. NOS and RVMS draw from here only."""
 
@@ -208,6 +261,14 @@ class SubscriberPool:
             for s in self.active
         }
 
+        self.fixed_location = set()
+
+    def install_sim_boxes(self, msisdns: list):
+        """A SIM box is a machine in a room: it only ever uses its nearest two cells."""
+        self.fixed_location = set(msisdns)
+        for m in msisdns:
+            self.home_cells[m] = self.home_cells[m][:2]
+
     def on(self, day: date) -> list:
         """MSISDNs usable on a day: activated on an earlier day."""
         n = bisect_left(self.activation_dates, str(day))
@@ -215,7 +276,10 @@ class SubscriberPool:
 
     def location(self, rng: random.Random, msisdn: str) -> tuple[str, str]:
         """The cell an event happens on, and that cell's state."""
-        cells = self.home_cells[msisdn] if rng.random() < HOME_CELL_SHARE else self.all_cells
+        if msisdn in self.fixed_location:
+            cells = self.home_cells[msisdn]
+        else:
+            cells = self.home_cells[msisdn] if rng.random() < HOME_CELL_SHARE else self.all_cells
         cell = rng.choice(cells)
         return cell, self.cell_state[cell]
 
@@ -344,56 +408,56 @@ def generate_activations(subscribers: list, dealers: list) -> list[dict]:
 
 
 # ── 4. Generate Network Events (NOS → Neon) ───────────────────────────────────
-def generate_network_events(subscribers: list) -> pd.DataFrame:
+def choose_special_sims(subscribers: list) -> dict:
+    """Pick the SIM boxes and the legitimate heavy users from established, active subscribers."""
+    rng = stage_rng("special_sims")
+    established = [s for s in subscribers
+                   if s["Status__c"] == "ACTIVE" and s["Activation_Date__c"] < str(START_DATE)]
+    def pick(segment, count):
+        return rng.sample([s["MSISDN__c"] for s in established if s["Subscriber_Segment__c"] == segment], count)
+    return {"sim_boxes": pick("PREPAID", SIM_BOX_COUNT), "heavy_users": pick("ENTERPRISE", HEAVY_USER_COUNT)}
+
+
+def generate_network_events(subscribers: list, truth: dict) -> pd.DataFrame:
     log.info("Generating network events...")
     rng = stage_rng("network_events")
-    records = []
     pool = SubscriberPool(subscribers)
-    # SIM box SIMs are real subscribers, usable from the first day
-    sim_box_msisdns = set(rng.sample(pool.on(START_DATE), SIM_BOX_COUNT))
-    sim_box_list = sorted(sim_box_msisdns)
+    pool.install_sim_boxes(truth["sim_boxes"])
+    sim_boxes = set(truth["sim_boxes"])
+    special   = sim_boxes | set(truth["heavy_users"])
+    records = []
 
     current_date = START_DATE
     while current_date <= END_DATE:
         usable   = pool.on(current_date)
-        ordinary = [m for m in usable if m not in sim_box_msisdns]
-        for _ in range(EVENTS_PER_DAY):
-            # Inject SIM Box traffic
-            if rng.random() < 0.005:
-                msisdn      = rng.choice(sim_box_list)
-                event_type  = "VOICE_CALL"
-                duration    = rng.randint(30, 180)
-                is_incoming = rng.random() < 0.02
-            else:
-                msisdn      = rng.choice(ordinary)
-                event_type  = rng.choice(EVENT_TYPES)
-                duration    = rng.randint(10, 3600) if event_type != "SMS" else 0
-                is_incoming = rng.random() < 0.45
+        ordinary = [m for m in usable if m not in special]
 
-            session_id  = f"SES{sha256(msisdn + str(current_date) + str(rng.random()))[:12].upper()}"
-            cdr_id      = f"CDR{session_id[3:]}"
-            # Data sessions are always started by the subscriber, so they are MO
-            direction   = "MT" if is_incoming and event_type != "DATA_SESSION" else "MO"
+        events  = [(m, *e) for m in truth["sim_boxes"] for e in sim_box_day(rng, current_date)]
+        events += [(m, *e) for m in truth["heavy_users"] for e in heavy_user_day(rng, current_date)]
+        # Ordinary subscribers fill the rest, so the daily total never changes
+        while len(events) < EVENTS_PER_DAY:
+            events.append((rng.choice(ordinary), *ordinary_event(rng, current_date)))
+        events.sort(key=lambda e: e[3])
+
+        for msisdn, event_type, direction, start, duration in events:
+            session_id = f"SES{sha256(msisdn + str(current_date) + str(rng.random()))[:12].upper()}"
             cell_id, state_code = pool.location(rng, msisdn)
-
-            record = {
+            records.append({
                 "session_id":           session_id,
-                "cdr_id":               cdr_id,
+                "cdr_id":               f"CDR{session_id[3:]}",
                 "msisdn_hash":          pool.hashes[msisdn],
                 "event_type":           event_type,
                 "call_direction":       direction,
                 "origin_cell_id":       cell_id,
-                "destination_msisdn_hash": pool.other_party_hash(rng, msisdn, usable) if event_type in ["VOICE_CALL", "SMS"] else None,
+                "destination_msisdn_hash": pool.other_party_hash(rng, msisdn, usable) if event_type != "DATA_SESSION" else None,
                 "event_date":           str(current_date),
-                "event_start_ts":       datetime(current_date.year, current_date.month, current_date.day,
-                                                  rng.randint(0,23), rng.randint(0,59), rng.randint(0,59)),
+                "event_start_ts":       start,
                 "duration_seconds":     duration,
                 "data_volume_kb":       round(rng.uniform(100, 50000), 3) if event_type == "DATA_SESSION" else None,
                 "state_code":           state_code,
-                "is_sim_box":           msisdn in sim_box_msisdns,
+                "is_sim_box":           msisdn in sim_boxes,
                 "firmware_version":     rng.choice(["v23.1", "v24.2"]),
-            }
-            records.append(record)
+            })
         current_date += timedelta(days=1)
 
     df = pd.DataFrame(records)
@@ -433,8 +497,7 @@ def generate_recharge_events(subscribers: list) -> pd.DataFrame:
                 "amount_ngn":           amount,
                 "bundle_type":          bundle,
                 "event_date":           str(current_date),
-                "event_ts":             datetime(current_date.year, current_date.month, current_date.day,
-                                                  rng.randint(0,23), rng.randint(0,59), rng.randint(0,59)),
+                "event_ts":             random_time(rng, current_date),
                 "state_code":           state_code,
             }
             records.append(record)
@@ -640,12 +703,16 @@ def build_crm() -> dict:
     subscribers = generate_subscribers()
     dealers     = generate_dealers()
     activations = generate_activations(subscribers, dealers)
-    return {"subscribers": subscribers, "dealers": dealers, "activations": activations}
+    return {
+        "subscribers": subscribers, "dealers": dealers, "activations": activations,
+        # Who is fraudulent or legitimately busy. Used to generate and to score, never loaded to a source.
+        "ground_truth": choose_special_sims(subscribers),
+    }
 
 
 def build_all() -> dict:
     data = build_crm()
-    data["network_events"]  = generate_network_events(data["subscribers"])
+    data["network_events"]  = generate_network_events(data["subscribers"], data["ground_truth"])
     data["recharge_events"] = generate_recharge_events(data["subscribers"])
     data["billing_records"] = generate_billing_records(data["network_events"], data["subscribers"])
     return data
