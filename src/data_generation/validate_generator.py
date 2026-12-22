@@ -303,13 +303,39 @@ def _(d):
 # ── B11: one location source ─────────────────────────────────────────────────
 @check("B11", "Event state matches its cell in the tower reference")
 def _(d):
-    path = os.path.join(g.OUTPUT_DIR, "tower_reference.csv")
-    with open(path, newline="", encoding="utf-8") as f:
-        tower = {r["cell_id"]: r["state_code"] for r in csv.DictReader(f)}
+    tower = {r["cell_id"]: r["state_code"] for r in g.tower_reference_rows()}
     cells = pd.concat([d.nos["origin_cell_id"], d.rvms["redemption_cell_id"]])
     states = pd.concat([d.nos["state_code"], d.rvms["state_code"]])
     ok = (cells.map(tower) == states).mean()
     return ok == 1, f"{ok:.2%}"
+
+
+@check("B11", "tower_reference.csv on disk is current")
+def _(d):
+    path = os.path.join(g.OUTPUT_DIR, "tower_reference.csv")
+    if not os.path.exists(path):
+        return False, "missing: run src/ingestion/generate_tower_reference.py"
+    with open(path, newline="", encoding="utf-8") as f:
+        same = list(csv.DictReader(f)) == g.tower_reference_rows()
+    return same, "matches the generator" if same else "stale: run src/ingestion/generate_tower_reference.py"
+
+
+@check("B11", "Every CRM state and LGA exists in the tower reference")
+def _(d):
+    towers = pd.DataFrame(g.tower_reference_rows())
+    known = set(zip(towers["state_code"], towers["lga_code"]))
+    crm = (set(zip(d.subs["Home_State_Code__c"], d.subs["Home_LGA_Code__c"]))
+           | set(zip(d.dealers["State_Code__c"], d.dealers["LGA_Code__c"]))
+           | set(zip(d.acts["State_Code__c"], d.acts["LGA_Code__c"])))
+    names = towers.drop_duplicates("state_code")["state_name"]
+    ok = crm <= known and names.is_unique
+    return ok, f"{len(crm & known)} of {len(crm)} found, {len(names)} states, {names.duplicated().sum()} repeated names"
+
+
+@check("B11", "Events happen mostly in the subscriber's home state")
+def _(d):
+    s = (d.nos["msisdn_hash"].map(d.current["Home_State_Code__c"]) == d.nos["state_code"]).mean()
+    return 0.85 <= s <= 0.97, f"{s:.1%}"
 
 
 # ── NULL handling ────────────────────────────────────────────────────────────

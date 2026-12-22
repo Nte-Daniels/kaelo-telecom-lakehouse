@@ -13,6 +13,7 @@ import hashlib
 import random
 import logging
 from bisect import bisect_left
+from collections import defaultdict
 from datetime import datetime, timedelta, date
 from typing import Optional
 import pandas as pd
@@ -63,7 +64,7 @@ NIGERIAN_STATES = [
     ("EB", "Ebonyi"), ("EK", "Ekiti"), ("GO", "Gombe"), ("JG", "Jigawa"),
     ("KB", "Kebbi"), ("KO", "Kogi"), ("NA", "Nasarawa"), ("NG", "Niger"),
     ("ON", "Ondo"), ("OS", "Osun"), ("TRB", "Taraba"), ("YB", "Yobe"),
-    ("ZM", "Zamfara"), ("AK", "Akwa Ibom"), ("BU", "Bauchi"), ("GB", "Gombe"),
+    ("ZM", "Zamfara"), ("AK", "Akwa Ibom"), ("BU", "Bauchi"), ("AI", "Abia"),
 ]
 
 LGAS = {
@@ -72,6 +73,17 @@ LGAS = {
     "KN": ["Kano Municipal", "Fagge", "Dala", "Gwale", "Tarauni"],
     "RV": ["Port Harcourt", "Obio-Akpor", "Eleme", "Ikwerre", "Oyigbo"],
 }
+
+# Rough population/economic weights for tower density: directionally realistic,
+# not census-accurate. States not listed default to 1.
+TOWER_STATE_WEIGHTS = {
+    "LA": 18, "KN": 12, "RV": 8, "OY": 7, "KD": 6, "AN": 5,
+    "AB": 5, "DE": 4, "ED": 4, "OG": 4, "EN": 3, "IM": 3,
+    "ON": 2, "OS": 2, "PL": 2, "KW": 2, "SO": 2, "BO": 2,
+    "AD": 2, "BY": 2, "BN": 2, "CR": 2, "AK": 2, "BU": 2,
+}
+HOME_CELLS_PER_SUBSCRIBER = 3
+HOME_CELL_SHARE           = 0.90   # the rest of a subscriber's events happen on any tower
 
 TARIFF_PLANS = ["TP001", "TP002", "TP003", "TP004", "TP005"]
 EVENT_TYPES  = ["VOICE_CALL", "DATA_SESSION", "SMS"]
@@ -113,6 +125,30 @@ def random_ts(rng: random.Random, start: date, end: date) -> datetime:
                     rng.randint(0, 59))
 
 
+def tower_reference_rows() -> list[dict]:
+    """Every cell (CELL1000-CELL9999) with its one fixed LGA and state.
+
+    The single source of location: the landed tower_reference.csv and every
+    event's state_code both come from here.
+    """
+    rng     = stage_rng("tower_reference")
+    codes   = [code for code, _ in NIGERIAN_STATES]
+    names   = dict(NIGERIAN_STATES)
+    weights = [TOWER_STATE_WEIGHTS.get(code, 1) for code in codes]
+    rows = []
+    for cell_num in range(1000, 10000):
+        state_code = rng.choices(codes, weights=weights)[0]
+        lga = random_lga(rng, state_code)
+        rows.append({
+            "cell_id":    f"CELL{cell_num}",
+            "lga_code":   lga,   # same value as Home_LGA_Code__c in CRM
+            "lga_name":   lga,
+            "state_code": state_code,
+            "state_name": names[state_code],
+        })
+    return rows
+
+
 class SubscriberPool:
     """The CRM subscribers allowed to generate usage. NOS and RVMS draw from here only."""
 
@@ -125,10 +161,30 @@ class SubscriberPool:
         self.activation_dates = [s["Activation_Date__c"] for s in self.active]
         self.hashes = {s["MSISDN__c"]: sha256(s["MSISDN__c"]) for s in self.active}
 
+        towers = tower_reference_rows()
+        self.cell_state = {t["cell_id"]: t["state_code"] for t in towers}
+        self.all_cells  = list(self.cell_state)
+        cells_by_lga = defaultdict(list)
+        for t in towers:
+            cells_by_lga[t["state_code"], t["lga_code"]].append(t["cell_id"])
+        # Own seed, so NOS and RVMS agree on where each subscriber lives
+        rng = stage_rng("home_cells")
+        self.home_cells = {
+            s["MSISDN__c"]: rng.sample(
+                cells_by_lga[s["Home_State_Code__c"], s["Home_LGA_Code__c"]], HOME_CELLS_PER_SUBSCRIBER)
+            for s in self.active
+        }
+
     def on(self, day: date) -> list:
         """MSISDNs usable on a day: activated on an earlier day."""
         n = bisect_left(self.activation_dates, str(day))
         return [s["MSISDN__c"] for s in self.active[:n]]
+
+    def location(self, rng: random.Random, msisdn: str) -> tuple[str, str]:
+        """The cell an event happens on, and that cell's state."""
+        cells = self.home_cells[msisdn] if rng.random() < HOME_CELL_SHARE else self.all_cells
+        cell = rng.choice(cells)
+        return cell, self.cell_state[cell]
 
     def other_party_hash(self, rng: random.Random, msisdn: str, usable: list) -> str:
         """The far end of a call or SMS: another active subscriber, or a number on another network."""
@@ -285,7 +341,7 @@ def generate_network_events(subscribers: list) -> pd.DataFrame:
             cdr_id      = f"CDR{session_id[3:]}"
             # Data sessions are always started by the subscriber, so they are MO
             direction   = "MT" if is_incoming and event_type != "DATA_SESSION" else "MO"
-            state_code, _ = random_state(rng)
+            cell_id, state_code = pool.location(rng, msisdn)
 
             record = {
                 "session_id":           session_id,
@@ -293,7 +349,7 @@ def generate_network_events(subscribers: list) -> pd.DataFrame:
                 "msisdn_hash":          pool.hashes[msisdn],
                 "event_type":           event_type,
                 "call_direction":       direction,
-                "origin_cell_id":       f"CELL{rng.randint(1000, 9999)}",
+                "origin_cell_id":       cell_id,
                 "destination_msisdn_hash": pool.other_party_hash(rng, msisdn, usable) if event_type in ["VOICE_CALL", "SMS"] else None,
                 "event_date":           str(current_date),
                 "event_start_ts":       datetime(current_date.year, current_date.month, current_date.day,
@@ -333,14 +389,14 @@ def generate_recharge_events(subscribers: list) -> pd.DataFrame:
                 "AIRTIME_TRANSFER":  rng.randint(50, 500),
                 "BUNDLE_PURCHASE":   rng.choice([300, 500, 1000, 2000, 5000]),
             }[event_type]
-            state_code, _ = random_state(rng)
+            cell_id, state_code = pool.location(rng, msisdn)
             record = {
                 "event_id":             f"RCH{sha256(msisdn + str(current_date) + str(rng.random()))[:12].upper()}",
                 "op_type":              "INSERT",
                 "msisdn_hash":          pool.hashes[msisdn],
                 "event_type":           event_type,
                 "voucher_pin_hash":     sha256(str(rng.randint(100000000000000, 999999999999999))),
-                "redemption_cell_id":   f"CELL{rng.randint(1000, 9999)}",
+                "redemption_cell_id":   cell_id,
                 "amount_ngn":           amount,
                 "bundle_type":          bundle,
                 "event_date":           str(current_date),
