@@ -1,0 +1,133 @@
+# Silver design
+
+Status: draft for review. Nothing here is built yet.
+
+## Purpose
+Bronze holds what each source sent. Silver turns that into one trusted, joined version that answers the three
+questions at the most detailed level. Gold only adds up and presents Silver results; it holds no matching rules.
+
+- **Code:** `src/silver/silver_pipeline.py`, pipeline `kaelo_silver_pipeline`, schema `kaelo_dev.silver`.
+- **API:** `from pyspark import pipelines as dp`, the current name for `dlt`. Bronze keeps `dlt` for now.
+- **Order:** Bronze, then Silver, then Gold. Free Edition allows one active pipeline per type, so they run in sequence.
+
+## Tables
+
+| Table | One row per | Built from | Main rules |
+|---|---|---|---|
+| `subscribers` | MSISDN | crm_subscribers_raw | latest snapshot, duplicates resolved, MSISDN hashed |
+| `dealers` | dealer version | crm_dealers_raw | SCD type 2 |
+| `sim_activations` | activation | crm_activations_raw | latest snapshot, typed |
+| `cell_towers` | cell | tower_reference_raw | typed |
+| `tariff_rates` | plan, service, start date | tariff_reference_raw | typed, effective dates |
+| `network_events` | NOS event | network_events_raw | typed, deduplicated, `is_billable`, located |
+| `recharge_events` | recharge | recharge_events_raw | typed, deduplicated |
+| `billing_records` | invoice line | brms_billing_raw | typed, deduplicated |
+| `billing_reconciliation` | billable event | the tables above | **Q1** |
+| `sim_daily_activity` | SIM and day | network_events | **Q2** |
+| `sim_dormancy` | activation | activations, events, recharges | **Q3** |
+| `sim_box_labels` | SIM | network_events_raw | ground truth, for scoring only |
+
+Every table keeps `_source_file_name` where one row comes from one source row, so a figure can be traced to its file.
+
+## Rules
+
+### Subscribers
+1. `snapshot_date` comes from the file name (`crm_subscribers_YYYYMMDD.json`). Use the latest snapshot only.
+2. If several records share an MSISDN, keep the latest `Activation_Date__c`; on a tie, the highest `Name`.
+   This gives 1,000 rows from 1,020. Keep a `duplicate_count` column so resolved duplicates stay visible.
+3. `msisdn_hash = sha2(MSISDN__c, 256)`, which matches NOS and RVMS. The raw MSISDN stops here and is not in any
+   Silver table.
+
+**Known privacy limit:** the hash has no secret, and there are few enough Nigerian numbers to hash them all and look
+one up. It is a join key, not anonymisation. Gold therefore uses `subscriber_id`, never the hash. In production the
+sources would use a keyed hash (HMAC).
+
+### Dealers (SCD2)
+`create_auto_cdc_from_snapshot_flow` compares each full CRM snapshot with the one before it and writes the versions.
+A source function hands it snapshots in date order. The metadata columns are left out of the comparison; otherwise
+every daily file would look like a change.
+
+**The first version counts as valid from the beginning of time.** Our first snapshot is dated after the events, so a
+strict "which version applied that day" join would match nothing.
+
+### Network events
+- Deduplicate on `session_id`, so a re-sent file can't count usage twice.
+- `is_billable = call_direction = 'MO'`. This includes data sessions.
+- Location comes from the cell in `cell_towers`. Any CRM location join uses state **and** LGA.
+- `session_id_format` (pre- and post-2024) is classified here. The older format can't be tested: all data is from 2026.
+- `is_sim_box` is removed and kept only in `sim_box_labels`, so detection can't use the answer by accident.
+
+### Time
+Source timestamps are Lagos wall-clock times without a time zone, except activations, which are labelled `+0000`.
+Treat all of them as the same clock and never convert. A conversion would shift activations by an hour and move
+some onto the wrong day.
+
+### Q1: `billing_reconciliation`
+1. Start from billable events only.
+2. LEFT JOIN `billing_records` on `cdr_id`. Never on subscriber.
+3. Price each event with the subscriber's plan and the rate in force on the event date.
+4. Set `status`:
+   - `BILLED`: a match exists
+   - `UNBILLED`: no match, and the BRMS file for that date has arrived
+   - `PENDING`: no match, but that date's BRMS file hasn't arrived. Without this, one late file would look like a
+     full day of leakage.
+5. Also store the difference between billed and expected amount, which catches under-billing.
+
+Carries `subscriber_id`, segment, state and LGA for the breakdowns the CFO needs.
+
+### Q2: `sim_daily_activity`
+Voice calls only. One column per signal, plus a combined flag, so an analyst can see why a SIM was flagged:
+
+| Signal | Threshold |
+|---|---|
+| Volume | more than 200 calls |
+| Incoming share | under 5% |
+| Clustering | at least 80% of calls start within 60 seconds of the previous one ending |
+| Active hours | more than 20 different hours |
+
+Impact = outgoing (MO) calls × (₦50 − ₦8). The brief says "calls"; incoming calls aren't bypassed traffic.
+
+### Q3: `sim_dormancy`
+- `is_judgeable`: activated at least 30 days before the last date with data.
+- `is_dormant`: no NOS or RVMS event in the 30 days after activation.
+- The commission comes from the activation. The dealer's details come from the version valid on that date.
+
+Gold then flags dealers with more than 30% of their judgeable SIMs dormant.
+
+## Data quality
+Same policy as Bronze: drop only when the key is missing, otherwise keep and flag. Extra checks:
+- An event with no matching subscriber, cell or rate is flagged. It must never disappear in an inner join.
+- Row counts are checked from Bronze to Silver, so any lost row is noticed.
+
+## Acceptance: Silver must reproduce these
+From `validate_generator.py` on the current data. Matching them proves the pipeline end to end.
+
+| Measure | Expected |
+|---|---|
+| `network_events` / `recharge_events` / `billing_records` | 492,000 / 205,000 / 326,911 |
+| `subscribers` | 1,000 (from 1,020) |
+| Billable events | 355,434 |
+| Unbilled events | 28,523 (8.02%) |
+| Q1 leakage | ₦1,851,427 |
+| SIMs over 200 calls / flagged as SIM boxes | 8 / 5, on all 41 days |
+| Q2 impact | ₦2,096,724 (49,922 outgoing calls) |
+| Judgeable activations | 400 of 500 |
+| Dealers flagged / commission exposure | 15 / ₦49,853 |
+
+If the generator changes, update this table.
+
+## Build order
+Each step is checked against the table above before the next one starts.
+1. `subscribers`, `sim_activations`, `cell_towers`, `tariff_rates`
+2. `network_events`, `recharge_events`, `billing_records`
+3. `billing_reconciliation` (Q1)
+4. `sim_daily_activity` and `sim_box_labels` (Q2)
+5. `sim_dormancy` (Q3)
+6. `dealers` as SCD2. Real changes arrive with B12.
+
+## Decisions for Daniel
+1. **Subscriber history.** Recommended: keep only the current record for now. If a subscriber changes plan, older usage
+   would be priced at the new plan, so production needs SCD2 here too. Our data has no plan changes.
+2. **Q2 impact on outgoing calls only.** Recommended. Counting all 50,949 calls would give ₦2,139,858.
+3. **Date of the CRM snapshot.** Recommended: export with `--date 2026-02-10`, the last day of data, instead of today.
+   B12's second snapshot then follows it naturally.
