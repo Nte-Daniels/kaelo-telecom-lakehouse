@@ -100,6 +100,22 @@ CHECKS = [
     ("Q1: billed total equals the BRMS files",
      f"""SELECT (SELECT sum(billed_amount_ngn) FROM {S}.billing_reconciliation)
          = (SELECT sum(cast(rated_amount_ngn AS DECIMAL(12,2))) FROM {B}.brms_billing_raw)""", ["true"]),
+    ("Q2: one row per SIM and day, holding every voice call in Bronze",
+     f"""SELECT count(*) = count(DISTINCT msisdn_hash, event_date),
+         sum(call_count) = (SELECT count(*) FROM {B}.network_events_raw WHERE event_type = 'VOICE_CALL')
+         FROM {S}.sim_daily_activity""", ["true", "true"]),
+    ("Q2: SIMs over 200 calls, then SIMs and SIM-days flagged by all four signals",
+     f"""SELECT count(DISTINCT CASE WHEN is_high_volume THEN msisdn_hash END),
+         count(DISTINCT CASE WHEN is_suspected_sim_box THEN msisdn_hash END), count_if(is_suspected_sim_box)
+         FROM {S}.sim_daily_activity""", ["8", "5", "205"]),
+    ("Q2: impact in naira and outgoing calls behind it",
+     f"""SELECT sum(revenue_impact_ngn), sum(outgoing_call_count) FROM {S}.sim_daily_activity
+         WHERE is_suspected_sim_box""", ["2096724.00", "49922"]),
+    ("Q2: scored against the answers: found, missed, false alarms",
+     f"""SELECT count_if(found AND is_sim_box), count_if(NOT found AND is_sim_box), count_if(found AND NOT is_sim_box)
+         FROM {S}.sim_box_labels l LEFT JOIN (SELECT msisdn_hash, bool_or(is_suspected_sim_box) AS flagged
+         FROM {S}.sim_daily_activity GROUP BY 1) a USING (msisdn_hash)
+         LATERAL VIEW explode(array(coalesce(flagged, false))) AS found""", ["5", "0", "0"]),
 ]
 
 

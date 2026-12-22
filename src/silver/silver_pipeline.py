@@ -6,7 +6,7 @@
 # expectations then count, instead of failing the whole run.
 from pyspark import pipelines as dp
 from pyspark.sql import Window
-from pyspark.sql.functions import broadcast, col, count, expr, max as max_, regexp_extract, row_number, sha2, sum as sum_, to_date, when
+from pyspark.sql.functions import broadcast, col, count, expr, lag, max as max_, regexp_extract, row_number, sha2, sum as sum_, to_date, when
 
 BRONZE = "kaelo_dev.bronze"
 SILVER = {"quality": "silver"}
@@ -341,4 +341,68 @@ def billing_reconciliation():
                 expr("coalesce(invoice_line_count, 0)").alias("invoice_line_count"),
                 "_source_file_name",
             )
+    )
+
+
+# ── Q2: SIM Daily Activity ───────────────────────────────────────────────────
+# Thresholds from the brief. Each signal has its own column, so an analyst can
+# see why a SIM was flagged. All four must hold: volume alone also flags
+# legitimate heavy callers.
+MAX_CALLS_PER_DAY = 200
+MIN_INCOMING_SHARE = 0.05
+MAX_GAP_SECONDS = 60
+MIN_CLUSTERED_SHARE = 0.80
+MAX_ACTIVE_HOURS = 20
+LOSS_PER_CALL_NGN = 50 - 8  # international rate minus the local rate actually paid
+
+
+@dp.materialized_view(
+    name="sim_daily_activity",
+    comment="One row per SIM per day with voice calls: the four SIM box signals, the combined flag and the revenue lost (Q2).",
+    table_properties=SILVER,
+)
+@dp.expect_or_drop("has_key", "msisdn_hash IS NOT NULL AND event_date IS NOT NULL")
+@dp.expect("has_subscriber", "subscriber_id IS NOT NULL")
+def sim_daily_activity():
+    # Per SIM, not per subscriber: SIMs missing from CRM would otherwise all
+    # share one NULL subscriber and look like a single very busy SIM.
+    in_call_order = Window.partitionBy("msisdn_hash", "event_date").orderBy("event_start_ts", "session_id")
+    calls = (
+        spark.read.table("network_events").where("event_type = 'VOICE_CALL'")
+            .withColumn("ended_at", expr("event_start_ts + make_dt_interval(0, 0, 0, duration_seconds)"))
+            .withColumn("previous_ended_at", lag("ended_at").over(in_call_order))
+            .withColumn("gap_seconds", expr("timestampdiff(SECOND, previous_ended_at, event_start_ts)"))
+    )
+    return (
+        calls.groupBy("msisdn_hash", "event_date").agg(
+                max_("subscriber_id").alias("subscriber_id"),
+                count("*").alias("call_count"),
+                expr("count_if(call_direction = 'MO')").alias("outgoing_call_count"),
+                expr("count_if(call_direction = 'MT') / count(*)").alias("incoming_share"),
+                expr(f"count_if(gap_seconds BETWEEN 0 AND {MAX_GAP_SECONDS}) / count(*)").alias("clustered_share"),
+                expr("count(DISTINCT hour(event_start_ts))").alias("active_hours"),
+            )
+            .withColumn("is_high_volume", expr(f"call_count > {MAX_CALLS_PER_DAY}"))
+            .withColumn("is_low_incoming", expr(f"incoming_share < {MIN_INCOMING_SHARE}"))
+            .withColumn("is_clustered", expr(f"clustered_share >= {MIN_CLUSTERED_SHARE}"))
+            .withColumn("is_always_on", expr(f"active_hours > {MAX_ACTIVE_HOURS}"))
+            .withColumn("is_suspected_sim_box", expr("is_high_volume AND is_low_incoming AND is_clustered AND is_always_on"))
+            # Outgoing calls only: incoming calls are not bypassed traffic.
+            .withColumn("revenue_impact_ngn", expr(
+                f"CAST(CASE WHEN is_suspected_sim_box THEN outgoing_call_count * {LOSS_PER_CALL_NGN} ELSE 0 END AS DECIMAL(12,2))"
+            ))
+    )
+
+
+# ── Q2: SIM Box Labels (answer key) ──────────────────────────────────────────
+# Only for scoring the detection above. No other table may read this one.
+@dp.materialized_view(
+    name="sim_box_labels",
+    comment="Ground truth from the synthetic data: which SIMs are SIM boxes. For scoring only, never a detection input.",
+    table_properties=SILVER,
+)
+@dp.expect_or_drop("has_msisdn_hash", "msisdn_hash IS NOT NULL")
+def sim_box_labels():
+    return spark.read.table(f"{BRONZE}.network_events_raw").groupBy("msisdn_hash").agg(
+        expr("bool_or(try_cast(is_sim_box AS BOOLEAN))").alias("is_sim_box")
     )

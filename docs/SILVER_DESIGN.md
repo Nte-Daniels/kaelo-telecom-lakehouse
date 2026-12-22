@@ -1,6 +1,6 @@
 # Silver design
 
-Status: approved. Build steps 1 to 3 are done; steps 4 to 6 are next. Check with `python src/silver/check_silver.py`.
+Status: approved. Build steps 1 to 4 are done; steps 5 and 6 are next. Check with `python src/silver/check_silver.py`.
 
 ## Purpose
 Bronze holds what each source sent. Silver turns that into one trusted, joined version that answers the three
@@ -91,6 +91,9 @@ Voice calls only. One column per signal, plus a combined flag, so an analyst can
 | Clustering | at least 80% of calls start within 60 seconds of the previous one ending |
 | Active hours | more than 20 different hours |
 
+Rows are per hashed number, not per subscriber: SIMs missing from CRM would otherwise share one NULL subscriber.
+Clustering is measured within each day.
+
 Impact = outgoing (MO) calls × (₦50 − ₦8). The brief says "calls"; incoming calls aren't bypassed traffic.
 
 ### Q3: `sim_dormancy`
@@ -129,7 +132,8 @@ Each step is checked against the table above before the next one starts.
    has not been exercised.
 3. `billing_reconciliation` (Q1, done). No BRMS file is missing and no bill is too low in this data, so `PENDING` and
    under-billing have not been exercised.
-4. `sim_daily_activity` and `sim_box_labels` (Q2)
+4. `sim_daily_activity` and `sim_box_labels` (Q2, done). All 5 SIM boxes found, no false alarms. The planted SIM boxes
+   are clear-cut, so this proves the logic, not how it would score on real traffic.
 5. `sim_dormancy` (Q3)
 6. `dealers` as SCD2. Real changes arrive with B12.
 
