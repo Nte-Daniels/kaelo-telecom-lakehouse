@@ -53,7 +53,14 @@ SIM_BOX_COUNT     = 5
 HEAVY_USER_COUNT  = 3      # legitimate enterprise lines that also exceed 200 calls/day
 ON_NET_SHARE      = 0.40   # share of calls/SMS whose other party is also a Kaelo subscriber
 UNBILLED_RATE     = 0.08   # 8% of billable (MO) events have no billing record
-DORMANT_DEALERS   = 15     # dealers with >30% dormant activations
+
+# Dealer commission fraud injection: 50 dealers x 10 activations = NUM_ACTIVATIONS
+ACTIVATING_DEALERS    = 50
+FRAUD_DEALERS         = 15   # dealers with >30% dormant activations
+CLEAN_DEALERS_WITH_ONE_DORMANT = 10   # so "any dormancy" is not enough to flag a dealer
+DORMANCY_DAYS         = 30
+JUDGEABLE_PER_DEALER  = 8    # activated early enough for a full 30-day window
+TOO_NEW_PER_DEALER    = 2    # activated later: Silver must not judge these yet
 
 # Nigerian states + LGAs (sample)
 NIGERIAN_STATES = [
@@ -238,10 +245,10 @@ def ordinary_event(rng: random.Random, day: date) -> tuple:
 class SubscriberPool:
     """The CRM subscribers allowed to generate usage. NOS and RVMS draw from here only."""
 
-    def __init__(self, subscribers: list):
+    def __init__(self, subscribers: list, dormant: list):
         self.crm_msisdns = {s["MSISDN__c"] for s in subscribers}
         self.active = sorted(
-            (s for s in subscribers if s["Status__c"] == "ACTIVE"),
+            (s for s in subscribers if s["Status__c"] == "ACTIVE" and s["MSISDN__c"] not in set(dormant)),
             key=lambda s: (s["Activation_Date__c"], s["Name"]),
         )
         self.activation_dates = [s["Activation_Date__c"] for s in self.active]
@@ -327,7 +334,7 @@ def generate_subscribers() -> list[dict]:
             "Tariff_Plan_ID__c":        rng.choice(TARIFF_PLANS),
             "Home_LGA_Code__c":         lga,
             "Home_State_Code__c":       state_code[:5],
-            "Activation_Date__c":       str(random_date(rng, date(2021,1,1), END_DATE)),
+            "Activation_Date__c":       str(random_date(rng, date(2021,1,1), START_DATE - timedelta(days=1))),
             "Status__c":                statuses[i],
             "Dealer_ID__c":             dealer_id,
         }
@@ -358,11 +365,6 @@ def generate_dealers() -> list[dict]:
         lga = random_lga(rng, state_code)
         tier = tiers[i]
 
-        # Inject dormant dealer fraud for first DORMANT_DEALERS
-        status = "ACTIVE"
-        if i < DORMANT_DEALERS:
-            status = "ACTIVE"  # active but activating dormant SIMs
-
         dealer = {
             "Name":                 f"DLR{str(i+1).zfill(4)}",
             "Dealer_Name__c":       fake.company(),
@@ -371,7 +373,7 @@ def generate_dealers() -> list[dict]:
             "State_Code__c":        state_code[:5],
             "Commission_Tier__c":   tier,
             "Commission_Rate__c":   rates[tier],
-            "Status__c":            status,
+            "Status__c":            "ACTIVE",   # fraud shows in SIM behaviour, never in dealer status
             "Activation_Date__c":   str(random_date(rng, date(2011,1,1), date(2024,12,31))),
         }
         dealers.append(dealer)
@@ -380,31 +382,54 @@ def generate_dealers() -> list[dict]:
 
 
 # ── 3. Generate SIM Activations ───────────────────────────────────────────────
-def generate_activations(subscribers: list, dealers: list) -> list[dict]:
+def generate_activations(subscribers: list, dealers: list) -> tuple[list[dict], dict]:
+    """Activate 500 subscribers through 50 dealers, 15 of them fraudulent.
+
+    Updates each activated subscriber's dealer and activation date to match.
+    Dormant SIMs stay ACTIVE in CRM; they are recognisable only by having no usage.
+    """
     log.info(f"Generating {NUM_ACTIVATIONS} SIM activations...")
     rng = stage_rng("activations")
     commission_base = {"STANDARD": 500, "SILVER": 750, "GOLD": 1000, "PLATINUM": 1500}
+
+    chosen   = rng.sample(dealers, ACTIVATING_DEALERS)
+    fraud    = chosen[:FRAUD_DEALERS]
+    one_off  = chosen[FRAUD_DEALERS:FRAUD_DEALERS + CLEAN_DEALERS_WITH_ONE_DORMANT]
+    new_sims = iter(rng.sample([s for s in subscribers if s["Status__c"] == "ACTIVE"], NUM_ACTIVATIONS))
+    last_judgeable = END_DATE - timedelta(days=DORMANCY_DAYS)
+
+    sales, dormant = [], []
+    for dealer in chosen:
+        # How many of this dealer's judgeable and too-new SIMs never get used
+        idle_old, idle_new = (5, 1) if dealer in fraud else (1, 0) if dealer in one_off else (0, 0)
+        for count, idle, first, last in [
+            (JUDGEABLE_PER_DEALER, idle_old, START_DATE, last_judgeable),
+            (TOO_NEW_PER_DEALER,   idle_new, last_judgeable + timedelta(days=1), END_DATE),
+        ]:
+            for i in range(count):
+                sub = next(new_sims)
+                ts  = random_ts(rng, first, last)
+                sub["Dealer_ID__c"]       = dealer["Name"]
+                sub["Activation_Date__c"] = str(ts.date())
+                if i < idle:
+                    dormant.append(sub["MSISDN__c"])
+                sales.append((ts, sub, dealer))
+
     activations = []
-    for i in range(NUM_ACTIVATIONS):
-        sub     = rng.choice(subscribers)
-        dealer  = rng.choice(dealers)
-        tier    = dealer["Commission_Tier__c"]
-        state_code, _ = random_state(rng)
-        lga     = random_lga(rng, state_code)
-        ts      = random_ts(rng, START_DATE, END_DATE)
-        act = {
+    # Number activations in time order, so an ID says nothing about its dealer
+    for i, (ts, sub, dealer) in enumerate(sorted(sales, key=lambda s: (s[0], s[1]["Name"]))):
+        activations.append({
             "Name":                         f"ACT{str(i+1).zfill(7)}",
             "Subscriber_ID__c":             sub["Name"],
             "Dealer_ID__c":                 dealer["Name"],
-            "LGA_Code__c":                  lga,
-            "State_Code__c":                state_code[:5],
+            "LGA_Code__c":                  dealer["LGA_Code__c"],
+            "State_Code__c":                dealer["State_Code__c"],
             "SIM_Type__c":                  sub["Subscriber_Segment__c"],
-            "Activation_Commission_NGN__c": commission_base[tier] + rng.randint(-50, 50),
+            "Activation_Commission_NGN__c": commission_base[dealer["Commission_Tier__c"]] + rng.randint(-50, 50),
             "Activation_Timestamp__c":      ts.strftime("%Y-%m-%dT%H:%M:%S.000+0000"),
-        }
-        activations.append(act)
+        })
     log.info(f"Generated {len(activations)} activations")
-    return activations
+    return activations, {"fraud_dealers": [d["Name"] for d in fraud], "dormant": dormant}
 
 
 # ── 4. Generate Network Events (NOS → Neon) ───────────────────────────────────
@@ -421,7 +446,7 @@ def choose_special_sims(subscribers: list) -> dict:
 def generate_network_events(subscribers: list, truth: dict) -> pd.DataFrame:
     log.info("Generating network events...")
     rng = stage_rng("network_events")
-    pool = SubscriberPool(subscribers)
+    pool = SubscriberPool(subscribers, truth["dormant"])
     pool.install_sim_boxes(truth["sim_boxes"])
     sim_boxes = set(truth["sim_boxes"])
     special   = sim_boxes | set(truth["heavy_users"])
@@ -466,10 +491,10 @@ def generate_network_events(subscribers: list, truth: dict) -> pd.DataFrame:
 
 
 # ── 5. Generate Recharge Events (RVMS → Neon) ────────────────────────────────
-def generate_recharge_events(subscribers: list) -> pd.DataFrame:
+def generate_recharge_events(subscribers: list, truth: dict) -> pd.DataFrame:
     log.info("Generating recharge events...")
     rng = stage_rng("recharge_events")
-    pool = SubscriberPool(subscribers)
+    pool = SubscriberPool(subscribers, truth["dormant"])
     records = []
     current_date = START_DATE
     while current_date <= END_DATE:
@@ -702,18 +727,18 @@ def write_billing_files(billing_records: pd.DataFrame):
 def build_crm() -> dict:
     subscribers = generate_subscribers()
     dealers     = generate_dealers()
-    activations = generate_activations(subscribers, dealers)
+    activations, dealer_truth = generate_activations(subscribers, dealers)
     return {
         "subscribers": subscribers, "dealers": dealers, "activations": activations,
         # Who is fraudulent or legitimately busy. Used to generate and to score, never loaded to a source.
-        "ground_truth": choose_special_sims(subscribers),
+        "ground_truth": {**dealer_truth, **choose_special_sims(subscribers)},
     }
 
 
 def build_all() -> dict:
     data = build_crm()
     data["network_events"]  = generate_network_events(data["subscribers"], data["ground_truth"])
-    data["recharge_events"] = generate_recharge_events(data["subscribers"])
+    data["recharge_events"] = generate_recharge_events(data["subscribers"], data["ground_truth"])
     data["billing_records"] = generate_billing_records(data["network_events"], data["subscribers"])
     return data
 

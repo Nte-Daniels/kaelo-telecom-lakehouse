@@ -2,11 +2,9 @@
 from dotenv import load_dotenv
 load_dotenv()
 
-from src.data_generation.generate_all import generate_subscribers, generate_dealers, generate_activations, push_to_salesforce
+from src.data_generation.generate_all import build_crm, push_to_salesforce
 
-subscribers = generate_subscribers()[:20]
-dealers = generate_dealers()[:20]
-activations = generate_activations(subscribers, dealers)[:20]
+crm = build_crm()
 
-push_to_salesforce(subscribers, dealers, activations)
+push_to_salesforce(crm["subscribers"][:20], crm["dealers"][:20], crm["activations"][:20])
 print("DONE")

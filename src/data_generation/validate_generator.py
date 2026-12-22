@@ -25,7 +25,6 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import generate_all as g
 
 NUM_DAYS = (g.END_DATE - g.START_DATE).days + 1
-DORMANCY_DAYS = 30
 FREE_TIER_CRM_RECORDS = 1_700
 
 CHECKS = []
@@ -242,18 +241,28 @@ def _(d):
                      suffixes=("", "_sub"))
     a["activated"] = pd.to_datetime(a["Activation_Timestamp__c"].str[:10])
     # Too new to judge: the 30 days must be fully covered by the data
-    a = a[a["activated"] + pd.Timedelta(days=DORMANCY_DAYS) <= pd.Timestamp(g.END_DATE)]
+    a = a[a["activated"] + pd.Timedelta(days=g.DORMANCY_DAYS) <= pd.Timestamp(g.END_DATE)]
     events = pd.concat([d.nos[["msisdn_hash", "event_date"]],
                         d.rvms[["msisdn_hash", "event_date"]]]).drop_duplicates()
     m = a.merge(events, on="msisdn_hash")
     days = (pd.to_datetime(m["event_date"]) - m["activated"]).dt.days
-    a["dormant"] = ~a["Name"].isin(m.loc[days.between(0, DORMANCY_DAYS), "Name"])
+    a["dormant"] = ~a["Name"].isin(m.loc[days.between(0, g.DORMANCY_DAYS), "Name"])
     rate = a.groupby("Dealer_ID__c")["dormant"].mean()
     found = set(rate[rate > 0.30].index)
     truth = set(d.truth["fraud_dealers"])
     exposure = a.loc[a["dormant"] & a["Dealer_ID__c"].isin(found), "Activation_Commission_NGN__c"].sum()
     return found == truth and len(truth) == 15, (
         f"{len(found & truth)} of {len(truth)} found, {len(found - truth)} false alarms, exposure ₦{exposure:,.0f}")
+
+
+@check("B7", "Dormant SIMs are ACTIVE in CRM but have no trace of usage")
+def _(d):
+    dormant = {g.sha256(m) for m in d.truth["dormant"]}
+    seen = pd.concat([d.nos["msisdn_hash"], d.nos["destination_msisdn_hash"],
+                      d.rvms["msisdn_hash"], d.brms["msisdn_hash"]])
+    traces = seen.isin(dormant).sum()
+    active = sum(d.current["Status__c"].get(h) == "ACTIVE" for h in dormant)
+    return len(dormant) == active == 100 and traces == 0, f"{active} of {len(dormant)} ACTIVE, {traces} events"
 
 
 # ── B8: tariff rates ─────────────────────────────────────────────────────────
