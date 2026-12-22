@@ -389,6 +389,16 @@ def _(d):
     return 0.85 <= s <= 0.97, f"{s:.1%}"
 
 
+@check("B11", "Subscribers are spread by state population")
+def _(d):
+    codes = [code for code, _ in g.NIGERIAN_STATES]
+    weights = pd.Series({c: g.STATE_WEIGHTS.get(c, 1) for c in codes})
+    want = weights / weights.sum()
+    have = d.current["Home_State_Code__c"].value_counts(normalize=True).reindex(codes, fill_value=0)
+    gap = (have - want).abs().max()
+    return gap <= 0.03, f"Lagos {have['LA']:.1%} (target {want['LA']:.1%}), largest gap {gap * 100:.1f} points"
+
+
 # ── NULL handling ────────────────────────────────────────────────────────────
 @check("NULL", "No NaN in rows sent to Postgres")
 def _(d):

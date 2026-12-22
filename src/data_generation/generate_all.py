@@ -83,9 +83,9 @@ LGAS = {
     "RV": ["Port Harcourt", "Obio-Akpor", "Eleme", "Ikwerre", "Oyigbo"],
 }
 
-# Rough population/economic weights for tower density: directionally realistic,
-# not census-accurate. States not listed default to 1.
-TOWER_STATE_WEIGHTS = {
+# Rough population/economic weights for subscribers, dealers and towers:
+# directionally realistic, not census-accurate. States not listed default to 1.
+STATE_WEIGHTS = {
     "LA": 18, "KN": 12, "RV": 8, "OY": 7, "KD": 6, "AN": 5,
     "AB": 5, "DE": 4, "ED": 4, "OG": 4, "EN": 3, "IM": 3,
     "ON": 2, "OS": 2, "PL": 2, "KW": 2, "SO": 2, "BO": 2,
@@ -129,7 +129,8 @@ def random_msisdn(rng: random.Random) -> str:
     return rng.choice(prefixes) + str(rng.randint(1000000, 9999999))
 
 def random_state(rng: random.Random):
-    return rng.choice(NIGERIAN_STATES)
+    weights = [STATE_WEIGHTS.get(code, 1) for code, _ in NIGERIAN_STATES]
+    return rng.choices(NIGERIAN_STATES, weights=weights)[0]
 
 def random_lga(rng: random.Random, state_code: str) -> str:
     lgas = LGAS.get(state_code, ["Central LGA", "North LGA", "South LGA"])
@@ -153,20 +154,17 @@ def tower_reference_rows() -> list[dict]:
     The single source of location: the landed tower_reference.csv and every
     event's state_code both come from here.
     """
-    rng     = stage_rng("tower_reference")
-    codes   = [code for code, _ in NIGERIAN_STATES]
-    names   = dict(NIGERIAN_STATES)
-    weights = [TOWER_STATE_WEIGHTS.get(code, 1) for code in codes]
+    rng  = stage_rng("tower_reference")
     rows = []
     for cell_num in range(1000, 10000):
-        state_code = rng.choices(codes, weights=weights)[0]
+        state_code, state_name = random_state(rng)
         lga = random_lga(rng, state_code)
         rows.append({
             "cell_id":    f"CELL{cell_num}",
             "lga_code":   lga,   # same value as Home_LGA_Code__c in CRM
             "lga_name":   lga,
             "state_code": state_code,
-            "state_name": names[state_code],
+            "state_name": state_name,
         })
     return rows
 
