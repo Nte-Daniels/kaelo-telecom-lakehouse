@@ -41,6 +41,7 @@ log = logging.getLogger(__name__)
 START_DATE        = date(2026, 1, 1)
 END_DATE          = date(2026, 2, 10)
 NUM_SUBSCRIBERS   = 1_000
+DUPLICATE_SUBSCRIBERS = 20   # stale second records for an existing MSISDN
 NUM_DEALERS       = 150
 NUM_ACTIVATIONS   = 500
 NUM_NETWORK_DAYS  = 90
@@ -242,13 +243,21 @@ def ordinary_event(rng: random.Random, day: date) -> tuple:
     return event_type, direction, random_time(rng, day), duration
 
 
+def current_subscribers(subscribers: list) -> list[dict]:
+    """One record per MSISDN. For duplicates, the latest activation date wins, as Silver must do."""
+    latest = {}
+    for s in sorted(subscribers, key=lambda s: s["Activation_Date__c"]):
+        latest[s["MSISDN__c"]] = s
+    return list(latest.values())
+
+
 class SubscriberPool:
     """The CRM subscribers allowed to generate usage. NOS and RVMS draw from here only."""
 
     def __init__(self, subscribers: list, dormant: list):
         self.crm_msisdns = {s["MSISDN__c"] for s in subscribers}
         self.active = sorted(
-            (s for s in subscribers if s["Status__c"] == "ACTIVE" and s["MSISDN__c"] not in set(dormant)),
+            (s for s in current_subscribers(subscribers) if s["Status__c"] == "ACTIVE" and s["MSISDN__c"] not in set(dormant)),
             key=lambda s: (s["Activation_Date__c"], s["Name"]),
         )
         self.activation_dates = [s["Activation_Date__c"] for s in self.active]
@@ -432,6 +441,28 @@ def generate_activations(subscribers: list, dealers: list) -> tuple[list[dict], 
     return activations, {"fraud_dealers": [d["Name"] for d in fraud], "dormant": dormant}
 
 
+def generate_duplicate_subscribers(subscribers: list, truth: dict) -> list[dict]:
+    """Stale duplicate records: same MSISDN, older activation date, different tariff plan.
+
+    Joining usage to CRM without resolving these would count the usage twice.
+    """
+    rng = stage_rng("duplicate_subscribers")
+    special = set(truth["sim_boxes"]) | set(truth["heavy_users"])
+    ordinary = [s for s in subscribers
+                if s["Status__c"] == "ACTIVE" and s["Activation_Date__c"] < str(START_DATE)
+                and s["MSISDN__c"] not in special]
+    duplicates = []
+    for i, original in enumerate(rng.sample(ordinary, DUPLICATE_SUBSCRIBERS)):
+        duplicates.append({
+            **original,
+            "Name":               f"SUB{str(NUM_SUBSCRIBERS + i + 1).zfill(6)}",
+            "Tariff_Plan_ID__c":  rng.choice([p for p in TARIFF_PLANS if p != original["Tariff_Plan_ID__c"]]),
+            "Activation_Date__c": str(random_date(rng, date(2018,1,1), date(2020,12,31))),
+            "Dealer_ID__c":       f"DLR{str(rng.randint(1, NUM_DEALERS)).zfill(4)}",
+        })
+    return duplicates
+
+
 # ── 4. Generate Network Events (NOS → Neon) ───────────────────────────────────
 def choose_special_sims(subscribers: list) -> dict:
     """Pick the SIM boxes and the legitimate heavy users from established, active subscribers."""
@@ -536,7 +567,7 @@ def generate_recharge_events(subscribers: list, truth: dict) -> pd.DataFrame:
 def generate_billing_records(network_events: pd.DataFrame, subscribers: list) -> pd.DataFrame:
     log.info("Generating billing records...")
     rng = stage_rng("billing_records")
-    plans = {sha256(s["MSISDN__c"]): s["Tariff_Plan_ID__c"] for s in subscribers}
+    plans = {sha256(s["MSISDN__c"]): s["Tariff_Plan_ID__c"] for s in current_subscribers(subscribers)}
     # Only MO events are billable. A leaked event is a billable one with no record here.
     billable = network_events[network_events["call_direction"] == "MO"]
     billed = billable[[rng.random() >= UNBILLED_RATE for _ in range(len(billable))]]
@@ -620,6 +651,16 @@ def push_to_salesforce(subscribers: list, dealers: list, activations: list):
 
 
 # ── 8. Push to Neon PostgreSQL ────────────────────────────────────────────────
+def to_db_rows(df: pd.DataFrame) -> list[tuple]:
+    """Rows for psycopg2 with real None for missing values.
+
+    The cast to object matters: pandas 3 string and float columns turn None
+    back into NaN, which Postgres would store as the text "NaN".
+    """
+    clean = df.astype(object).where(df.notna(), None)
+    return list(clean.itertuples(index=False, name=None))
+
+
 def push_to_neon(network_events: pd.DataFrame, recharge_events: pd.DataFrame):
     log.info("Connecting to Neon PostgreSQL...")
     conn = psycopg2.connect(
@@ -680,8 +721,7 @@ def push_to_neon(network_events: pd.DataFrame, recharge_events: pd.DataFrame):
     nos_cols = ["session_id","cdr_id","msisdn_hash","event_type","call_direction","origin_cell_id",
                 "destination_msisdn_hash","event_date","event_start_ts",
                 "duration_seconds","data_volume_kb","state_code","is_sim_box","firmware_version"]
-    nos_df = network_events[nos_cols].where(pd.notnull(network_events[nos_cols]), None)
-    nos_data = [tuple(row) for row in nos_df.values]
+    nos_data = to_db_rows(network_events[nos_cols])
     execute_batch(cur,
         """INSERT INTO ncon_nos.network_events
            (session_id,cdr_id,msisdn_hash,event_type,call_direction,origin_cell_id,
@@ -696,8 +736,7 @@ def push_to_neon(network_events: pd.DataFrame, recharge_events: pd.DataFrame):
     log.info("Loading recharge events to Neon...")
     rvms_cols = ["event_id","op_type","msisdn_hash","event_type","voucher_pin_hash",
                  "redemption_cell_id","amount_ngn","bundle_type","event_date","event_ts","state_code"]
-    rvms_df = recharge_events[rvms_cols].where(pd.notnull(recharge_events[rvms_cols]), None)
-    rvms_data = [tuple(row) for row in rvms_df.values]
+    rvms_data = to_db_rows(recharge_events[rvms_cols])
     execute_batch(cur,
         """INSERT INTO ncon_rvms.recharge_events
            (event_id,op_type,msisdn_hash,event_type,voucher_pin_hash,
@@ -728,10 +767,12 @@ def build_crm() -> dict:
     subscribers = generate_subscribers()
     dealers     = generate_dealers()
     activations, dealer_truth = generate_activations(subscribers, dealers)
+    truth = {**dealer_truth, **choose_special_sims(subscribers)}
+    subscribers += generate_duplicate_subscribers(subscribers, truth)
     return {
         "subscribers": subscribers, "dealers": dealers, "activations": activations,
         # Who is fraudulent or legitimately busy. Used to generate and to score, never loaded to a source.
-        "ground_truth": {**dealer_truth, **choose_special_sims(subscribers)},
+        "ground_truth": truth,
     }
 
 

@@ -320,6 +320,13 @@ def _(d):
     return n == 20 and len(dup) == 40 and ok == n, f"{n} duplicated, {ok} resolve to the billed plan"
 
 
+@check("B9", "Unresolved duplicates would double-count usage")
+def _(d):
+    joined = d.nos[["msisdn_hash"]].merge(d.subs[["msisdn_hash"]], on="msisdn_hash")
+    extra = len(joined) - len(d.nos)
+    return extra > 0, f"{extra:,} extra rows from a naive CRM join"
+
+
 # ── B10: unbilled means missing from BRMS ────────────────────────────────────
 @check("B10", "Every NOS event has a unique cdr_id")
 def _(d):
@@ -386,7 +393,8 @@ def _(d):
 @check("NULL", "No NaN in rows sent to Postgres")
 def _(d):
     n = sum(v != v for df in (d.nos, d.rvms) for row in g.to_db_rows(df) for v in row)
-    return n == 0, f"{n:,} NaN values"
+    missing = sum(v is None for df in (d.nos, d.rvms) for row in g.to_db_rows(df) for v in row)
+    return n == 0 and missing > 0, f"{n:,} NaN values, {missing:,} proper NULLs"
 
 
 def main():
