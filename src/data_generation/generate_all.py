@@ -85,7 +85,17 @@ TOWER_STATE_WEIGHTS = {
 HOME_CELLS_PER_SUBSCRIBER = 3
 HOME_CELL_SHARE           = 0.90   # the rest of a subscriber's events happen on any tower
 
-TARIFF_PLANS = ["TP001", "TP002", "TP003", "TP004", "TP005"]
+# Naira rates per plan. MO only: incoming (MT) usage is never billed.
+TARIFF_RATES = {
+    #         plan name        voice/min  data/MB  per SMS
+    "TP001": ("Kaelo Basic",      12.00,    0.50,    4.00),
+    "TP002": ("Kaelo Plus",       10.00,    0.40,    4.00),
+    "TP003": ("Kaelo Flex",        9.00,    0.35,    3.00),
+    "TP004": ("Kaelo Premium",     8.00,    0.30,    3.00),
+    "TP005": ("Kaelo Max",         6.50,    0.25,    2.00),
+}
+TARIFF_EFFECTIVE_FROM = date(2021, 1, 1)
+TARIFF_PLANS = list(TARIFF_RATES)
 EVENT_TYPES  = ["VOICE_CALL", "DATA_SESSION", "SMS"]
 BUNDLE_TYPES = ["500MB", "1GB", "2GB", "5GB", "10GB", None]
 
@@ -147,6 +157,29 @@ def tower_reference_rows() -> list[dict]:
             "state_name": names[state_code],
         })
     return rows
+
+
+def tariff_reference_rows() -> list[dict]:
+    """One rate per plan and service. The landed tariff_reference.csv and BRMS amounts both use it."""
+    rows = []
+    for plan_id, (plan_name, voice, data, sms) in TARIFF_RATES.items():
+        for service_type, unit, rate in [("VOICE_CALL", "MIN", voice), ("DATA_SESSION", "MB", data), ("SMS", "SMS", sms)]:
+            rows.append({
+                "tariff_plan_id": plan_id,
+                "plan_name":      plan_name,
+                "service_type":   service_type,
+                "unit":           unit,
+                "rate_ngn":       rate,
+                "effective_from": str(TARIFF_EFFECTIVE_FROM),
+                "effective_to":   "",   # blank = current rate
+            })
+    return rows
+
+
+def rated_amount(rate: dict, duration_seconds: int, data_volume_kb: float) -> float:
+    """Price one billable event: voice per second of the minute rate, data per MB, SMS per message."""
+    units = {"MIN": duration_seconds / 60, "MB": data_volume_kb / 1024, "SMS": 1}[rate["unit"]]
+    return round(units * rate["rate_ngn"], 2)
 
 
 class SubscriberPool:
@@ -419,11 +452,11 @@ def generate_billing_records(network_events: pd.DataFrame, subscribers: list) ->
     # Only MO events are billable. A leaked event is a billable one with no record here.
     billable = network_events[network_events["call_direction"] == "MO"]
     billed = billable[[rng.random() >= UNBILLED_RATE for _ in range(len(billable))]]
-    rates  = {"VOICE_CALL": 8.0, "DATA_SESSION": 0.5, "SMS": 4.0}
+    rates  = {(r["tariff_plan_id"], r["service_type"]): r for r in tariff_reference_rows()}
     records = []
     for _, row in billed.iterrows():
-        rate   = rates.get(row["event_type"], 8.0)
-        amount = round(row["duration_seconds"] * rate / 60, 2) if row["event_type"] != "SMS" else rate
+        plan   = plans[row["msisdn_hash"]]
+        amount = rated_amount(rates[plan, row["event_type"]], row["duration_seconds"], row["data_volume_kb"])
         record = {
             "invoice_line_id":  f"INV{row['cdr_id'][3:]}",
             "cdr_id":           row["cdr_id"],
@@ -431,7 +464,7 @@ def generate_billing_records(network_events: pd.DataFrame, subscribers: list) ->
             "service_type":     row["event_type"],
             "rated_amount_ngn": amount,
             "billing_date":     row["event_date"],
-            "tariff_plan_id":   plans[row["msisdn_hash"]],
+            "tariff_plan_id":   plan,
             "rating_status":    rng.choices(["RATED", "ADJUSTED"], weights=[95, 5])[0],
         }
         records.append(record)

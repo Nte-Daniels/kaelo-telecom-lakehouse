@@ -180,3 +180,28 @@ def tower_reference_raw():
             .withColumn("_source_file_modification_time", lit(None).cast("timestamp"))
             .withColumn("_ingested_at", current_timestamp())
     )
+
+
+# ── Tariff Reference (static dimension, same pattern as towers) ──────────
+# Prices unbilled usage in Q1. A missing plan or rate is flagged, not dropped:
+# dropping it would silently price that usage at nothing.
+TARIFF_PATH = "/Volumes/kaelo_dev/bronze/raw_landing/reference/tariff_reference.csv"
+
+@dlt.table(
+    name="tariff_reference_raw",
+    comment="Tariff rates in naira per plan and service, with effective dates. Only outgoing (MO) usage is billed.",
+    table_properties={"quality": "bronze"}
+)
+@dlt.expect("valid_tariff_plan_id", "tariff_plan_id IS NOT NULL")
+@dlt.expect("valid_rate", "rate_ngn IS NOT NULL AND CAST(rate_ngn AS DOUBLE) >= 0")
+def tariff_reference_raw():
+    return (
+        spark.read
+            .format("csv")
+            .option("header", "true")
+            .load(TARIFF_PATH)
+            .withColumn("_source_file", lit(TARIFF_PATH))
+            .withColumn("_source_file_name", lit("tariff_reference.csv"))
+            .withColumn("_source_file_modification_time", lit(None).cast("timestamp"))
+            .withColumn("_ingested_at", current_timestamp())
+    )

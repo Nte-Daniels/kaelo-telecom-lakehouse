@@ -63,6 +63,16 @@ def share_in_crm(d, df):
     return df["msisdn_hash"].isin(d.current.index).mean()
 
 
+def csv_is_current(filename, rows, script):
+    """A stale reference file would be landed next to data that no longer matches it."""
+    path = os.path.join(g.OUTPUT_DIR, filename)
+    if not os.path.exists(path):
+        return False, f"missing: run src/ingestion/{script}"
+    with open(path, newline="", encoding="utf-8") as f:
+        same = list(csv.DictReader(f)) == [{k: str(v) for k, v in r.items()} for r in rows]
+    return same, "matches the generator" if same else f"stale: run src/ingestion/{script}"
+
+
 # ── Volume ───────────────────────────────────────────────────────────────────
 @check("VOL", "NOS row count unchanged")
 def _(d):
@@ -247,17 +257,47 @@ def _(d):
 
 
 # ── B8: tariff rates ─────────────────────────────────────────────────────────
-@check("B8", "BRMS amounts recompute from the tariff rates")
+def priced(d, events):
+    """Price events from the tariff reference, the way Silver will: CRM plan, then rate."""
+    e = events[["cdr_id", "msisdn_hash", "event_type", "event_date", "duration_seconds", "data_volume_kb"]].copy()
+    e["tariff_plan_id"] = e["msisdn_hash"].map(d.current["Tariff_Plan_ID__c"])
+    e = e.merge(pd.DataFrame(g.tariff_reference_rows()), how="left",
+                left_on=["tariff_plan_id", "event_type"], right_on=["tariff_plan_id", "service_type"])
+    units = (e["duration_seconds"] / 60).where(e["unit"] != "SMS", 1)
+    units = units.where(e["unit"] != "MB", e["data_volume_kb"].astype(float) / 1024)
+    e["amount"] = units * e["rate_ngn"]
+    return e
+
+
+@check("B8", "One current rate for every CRM plan and service")
 def _(d):
     rates = pd.DataFrame(g.tariff_reference_rows())
-    key = ["tariff_plan_id", "service_type"]  # only MO is billed, so no direction
-    unique = not rates.duplicated(key).any()
-    b = d.brms.merge(d.nos[["cdr_id", "duration_seconds", "data_volume_kb"]], on="cdr_id")
-    b = b.merge(rates, on=key, how="left")
-    units = b["duration_seconds"] / 60
-    units = units.where(b["unit"] != "SMS", 1).where(b["unit"] != "MB", b["data_volume_kb"].astype(float) / 1024)
-    ok = ((units * b["rate_ngn"]).sub(b["rated_amount_ngn"]).abs() <= 0.011).mean()
-    return unique and len(b) == len(d.brms) and ok == 1, f"{ok:.2%} of {len(b):,} records"
+    have = rates[["tariff_plan_id", "service_type"]]
+    need = {(p, s) for p in d.subs["Tariff_Plan_ID__c"].unique() for s in d.nos["event_type"].unique()}
+    in_force = (rates["effective_from"] <= str(g.START_DATE)) & (rates["effective_to"] == "")
+    ok = not have.duplicated().any() and set(map(tuple, have.values)) == need and in_force.all()
+    return ok and (rates["rate_ngn"] > 0).all(), f"{len(rates)} rates for {len(need)} plan/service pairs"
+
+
+@check("B8", "BRMS amounts recompute from the tariff rates")
+def _(d):
+    e = priced(d, d.nos[d.nos["call_direction"] == "MO"])
+    m = d.brms.merge(e[["cdr_id", "amount"]], on="cdr_id", how="left")
+    ok = ((m["amount"] - m["rated_amount_ngn"]).abs() <= 0.0051).mean()
+    return ok == 1 and len(m) == len(d.brms), f"{ok:.2%} of {len(m):,} records"
+
+
+@check("B8", "Unbilled usage can be priced (Q1 leakage)")
+def _(d):
+    e = priced(d, d.nos[d.nos["call_direction"] == "MO"])
+    lost = e[~e["cdr_id"].isin(d.brms["cdr_id"])]
+    ok = len(lost) > 0 and lost["amount"].notna().all()
+    return ok, f"₦{lost['amount'].sum():,.0f} lost, {lost['amount'].sum() / e['amount'].sum():.1%} of billable value"
+
+
+@check("B8", "tariff_reference.csv on disk is current")
+def _(d):
+    return csv_is_current("tariff_reference.csv", g.tariff_reference_rows(), "generate_tariff_reference.py")
 
 
 # ── B9: duplicate subscribers ────────────────────────────────────────────────
@@ -312,12 +352,7 @@ def _(d):
 
 @check("B11", "tower_reference.csv on disk is current")
 def _(d):
-    path = os.path.join(g.OUTPUT_DIR, "tower_reference.csv")
-    if not os.path.exists(path):
-        return False, "missing: run src/ingestion/generate_tower_reference.py"
-    with open(path, newline="", encoding="utf-8") as f:
-        same = list(csv.DictReader(f)) == g.tower_reference_rows()
-    return same, "matches the generator" if same else "stale: run src/ingestion/generate_tower_reference.py"
+    return csv_is_current("tower_reference.csv", g.tower_reference_rows(), "generate_tower_reference.py")
 
 
 @check("B11", "Every CRM state and LGA exists in the tower reference")
