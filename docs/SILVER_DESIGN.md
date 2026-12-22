@@ -1,6 +1,6 @@
 # Silver design
 
-Status: approved. Build step 1 is done; steps 2 to 6 are next. Check with `python src/silver/check_silver.py`.
+Status: approved. Build steps 1 and 2 are done; steps 3 to 6 are next. Check with `python src/silver/check_silver.py`.
 
 ## Purpose
 Bronze holds what each source sent. Silver turns that into one trusted, joined version that answers the three
@@ -34,7 +34,7 @@ Every table keeps `_source_file_name` where one row comes from one source row, s
 ### Subscribers
 1. `snapshot_date` comes from the file name (`crm_subscribers_YYYYMMDD.json`). Use the latest snapshot only.
 2. If several records share an MSISDN, keep the latest `Activation_Date__c`; on a tie, the highest `Name`.
-   This gives 1,000 rows from 1,020. Keep a `duplicate_count` column so resolved duplicates stay visible.
+   This gives 1,000 rows from 1,020. Keep a `crm_record_count` column so resolved duplicates stay visible.
 3. `msisdn_hash = sha2(MSISDN__c, 256)`, which matches NOS and RVMS. The raw MSISDN stops here and is not in any
    Silver table.
 
@@ -54,8 +54,12 @@ strict "which version applied that day" join would match nothing.
 - Deduplicate on `session_id`, so a re-sent file can't count usage twice.
 - `is_billable = call_direction = 'MO'`. This includes data sessions.
 - Location comes from the cell in `cell_towers`. Any CRM location join uses state **and** LGA.
-- `session_id_format` (pre- and post-2024) is classified here. The older format can't be tested: all data is from 2026.
+- `session_id_format` is `CURRENT` or `UNRECOGNISED`. The pre-2024 format isn't documented in the repo and all data is from
+  2026, so anything unfamiliar is labelled, not guessed at.
 - `is_sim_box` is removed and kept only in `sim_box_labels`, so detection can't use the answer by accident.
+
+### Billing records
+A bill with no `invoice_line_id` is kept and flagged. Dropping it would make usage that was billed look like leakage.
 
 ### Time
 Source timestamps are Lagos wall-clock times without a time zone, except activations, which are labelled `+0000`.
@@ -120,7 +124,8 @@ If the generator changes, update this table.
 ## Build order
 Each step is checked against the table above before the next one starts.
 1. `subscribers`, `sim_activations`, `cell_towers`, `tariff_rates` (done)
-2. `network_events`, `recharge_events`, `billing_records`
+2. `network_events`, `recharge_events`, `billing_records` (done). The data has no re-sent files, so their deduplication
+   has not been exercised.
 3. `billing_reconciliation` (Q1)
 4. `sim_daily_activity` and `sim_box_labels` (Q2)
 5. `sim_dormancy` (Q3)

@@ -6,7 +6,7 @@
 # expectations then count, instead of failing the whole run.
 from pyspark import pipelines as dp
 from pyspark.sql import Window
-from pyspark.sql.functions import col, count, expr, max as max_, regexp_extract, row_number, sha2, to_date
+from pyspark.sql.functions import broadcast, col, count, expr, max as max_, regexp_extract, row_number, sha2, to_date, when
 
 BRONZE = "kaelo_dev.bronze"
 SILVER = {"quality": "silver"}
@@ -26,6 +26,33 @@ def latest_snapshot(table):
     )
     newest = df.agg(max_("snapshot_date").alias("snapshot_date"))
     return df.join(newest, "snapshot_date")
+
+
+def latest_per_key(df, key):
+    """One row per key, from the newest file, so a re-sent file can't count twice.
+
+    Rows without a key are all kept here. They are not copies of each other, and
+    the table's own rule decides whether to drop or flag them.
+    """
+    newest_first = Window.partitionBy(key).orderBy(
+        col("_source_file_modification_time").desc_nulls_last(), col("_source_file_name").desc()
+    )
+    return (
+        df.withColumn("_rank", row_number().over(newest_first))
+            .where(col(key).isNull() | (col("_rank") == 1))
+            .drop("_rank")
+    )
+
+
+def add_subscriber_and_location(events, cell_column):
+    """Add the subscriber, and the state and LGA of the cell.
+
+    LEFT joins: an event that matches nothing keeps its row with NULLs and is
+    flagged. Both lookups have one row per key, so no event can be repeated.
+    """
+    subscribers = spark.read.table("subscribers").select("msisdn_hash", "subscriber_id")
+    cells = spark.read.table("cell_towers").select(col("cell_id").alias(cell_column), "state_code", "lga")
+    return events.join(broadcast(subscribers), "msisdn_hash", "left").join(broadcast(cells), cell_column, "left")
 
 
 # ── CRM: Subscribers (current record only) ───────────────────────────────────
@@ -136,5 +163,108 @@ def tariff_rates():
         expr("try_cast(rate_ngn AS DECIMAL(10,4))").alias("rate_ngn"),
         expr("try_cast(effective_from AS DATE)").alias("effective_from"),
         expr("try_cast(effective_to AS DATE)").alias("effective_to"),
+        "_source_file_name",
+    )
+
+
+# ── NOS: Network Events ──────────────────────────────────────────────────────
+# is_sim_box is left out on purpose. It is the answer key, so fraud detection
+# must not be able to read it.
+@dp.materialized_view(
+    name="network_events",
+    comment="One row per network event, typed, with its subscriber and cell location. is_billable marks outgoing usage.",
+    table_properties=SILVER_WITH_TIMES,
+)
+@dp.expect_or_drop("has_session_id", "session_id IS NOT NULL")
+@dp.expect("has_cdr_id", "cdr_id IS NOT NULL")  # without it, Q1 cannot look for a bill
+@dp.expect("has_subscriber", "subscriber_id IS NOT NULL")
+@dp.expect("has_location", "state_code IS NOT NULL AND lga IS NOT NULL")
+@dp.expect("state_agrees_with_cell", "source_state_code <=> state_code")
+@dp.expect("valid_event_type", "event_type IS NOT NULL AND event_type IN ('VOICE_CALL', 'SMS', 'DATA_SESSION')")
+@dp.expect("valid_direction", "is_billable IS NOT NULL")
+@dp.expect("valid_time", "event_start_ts IS NOT NULL AND event_date <=> to_date(event_start_ts)")
+@dp.expect("valid_quantity", """CASE event_type
+    WHEN 'VOICE_CALL' THEN coalesce(duration_seconds >= 0, false)
+    WHEN 'DATA_SESSION' THEN coalesce(data_volume_kb >= 0, false)
+    ELSE true END""")  # the amount Q1 prices: minutes for calls, volume for data
+def network_events():
+    events = latest_per_key(spark.read.table(f"{BRONZE}.network_events_raw"), "session_id").select(
+        "session_id",
+        # The brief says the format changed in 2024 but our data has only the
+        # new one. Anything else is labelled, not guessed at.
+        when(col("session_id").rlike("^SES[0-9A-F]{12}$"), "CURRENT").otherwise("UNRECOGNISED").alias("session_id_format"),
+        "cdr_id",
+        "msisdn_hash",
+        "destination_msisdn_hash",
+        "event_type",
+        "call_direction",
+        # Only outgoing (MO) usage is billed. An unknown direction stays NULL,
+        # so it is flagged instead of quietly counting as not billable.
+        expr("CASE call_direction WHEN 'MO' THEN true WHEN 'MT' THEN false END").alias("is_billable"),
+        expr("try_cast(event_start_ts AS TIMESTAMP_NTZ)").alias("event_start_ts"),
+        expr("try_cast(event_date AS DATE)").alias("event_date"),
+        expr("try_cast(duration_seconds AS INT)").alias("duration_seconds"),
+        expr("try_cast(data_volume_kb AS DECIMAL(18,3))").alias("data_volume_kb"),
+        "origin_cell_id",
+        col("state_code").alias("source_state_code"),
+        "firmware_version",
+        "_source_file_name",
+    )
+    return add_subscriber_and_location(events, "origin_cell_id")
+
+
+# ── RVMS: Recharge Events ────────────────────────────────────────────────────
+# Used by Q3: a SIM that is topped up is not dormant.
+@dp.materialized_view(
+    name="recharge_events",
+    comment="One row per recharge, typed, with its subscriber and cell location.",
+    table_properties=SILVER_WITH_TIMES,
+)
+@dp.expect_or_drop("has_event_id", "event_id IS NOT NULL")
+@dp.expect("has_subscriber", "subscriber_id IS NOT NULL")
+@dp.expect("has_location", "state_code IS NOT NULL AND lga IS NOT NULL")
+@dp.expect("state_agrees_with_cell", "source_state_code <=> state_code")
+@dp.expect("valid_time", "event_ts IS NOT NULL AND event_date <=> to_date(event_ts)")
+@dp.expect("valid_amount", "amount_ngn IS NOT NULL AND amount_ngn >= 0")
+def recharge_events():
+    events = latest_per_key(spark.read.table(f"{BRONZE}.recharge_events_raw"), "event_id").select(
+        "event_id",
+        "msisdn_hash",
+        "event_type",
+        "bundle_type",
+        "op_type",
+        expr("try_cast(amount_ngn AS DECIMAL(12,2))").alias("amount_ngn"),
+        expr("try_cast(event_ts AS TIMESTAMP_NTZ)").alias("event_ts"),
+        expr("try_cast(event_date AS DATE)").alias("event_date"),
+        "redemption_cell_id",
+        col("state_code").alias("source_state_code"),
+        "_source_file_name",
+    )
+    return add_subscriber_and_location(events, "redemption_cell_id")
+
+
+# ── BRMS: Billing Records ────────────────────────────────────────────────────
+# A bill with no invoice line ID is kept: dropping it would make usage that was
+# billed look like leakage.
+@dp.materialized_view(
+    name="billing_records",
+    comment="One row per invoice line, typed. Joins to network_events on cdr_id.",
+    table_properties=SILVER,
+)
+@dp.expect_or_drop("has_cdr_id", "cdr_id IS NOT NULL")
+@dp.expect("has_invoice_line_id", "invoice_line_id IS NOT NULL")
+@dp.expect("valid_amount", "rated_amount_ngn IS NOT NULL AND rated_amount_ngn >= 0")  # negative may be a credit
+@dp.expect("valid_date", "billing_date IS NOT NULL")
+@dp.expect("valid_status", "rating_status IS NOT NULL AND rating_status IN ('RATED', 'ADJUSTED')")
+def billing_records():
+    return latest_per_key(spark.read.table(f"{BRONZE}.brms_billing_raw"), "invoice_line_id").select(
+        "invoice_line_id",
+        "cdr_id",
+        "msisdn_hash",
+        "service_type",
+        "tariff_plan_id",
+        expr("try_cast(rated_amount_ngn AS DECIMAL(12,2))").alias("rated_amount_ngn"),
+        expr("try_cast(billing_date AS DATE)").alias("billing_date"),
+        "rating_status",
         "_source_file_name",
     )

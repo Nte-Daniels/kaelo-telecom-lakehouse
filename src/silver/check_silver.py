@@ -45,6 +45,41 @@ CHECKS = [
     ("tariff_rates: every subscriber plan has all three services",
      f"""SELECT count(*) FROM (SELECT s.subscriber_id FROM {S}.subscribers s LEFT JOIN {S}.tariff_rates t
          USING (tariff_plan_id) GROUP BY 1 HAVING count(t.rate_ngn) <> 3)""", ["0"]),
+    ("network_events: 492,000 rows, one per session, 355,434 billable",
+     f"SELECT count(*), count(DISTINCT session_id), count_if(is_billable) FROM {S}.network_events",
+     ["492000", "492000", "355434"]),
+    ("network_events: times and quantities unchanged from Bronze",
+     f"""SELECT count(*) FROM {S}.network_events e JOIN {B}.network_events_raw r USING (session_id)
+         WHERE string(e.event_start_ts) = replace(r.event_start_ts, 'T', ' ') AND string(e.event_date) = r.event_date
+         AND e.duration_seconds <=> int(r.duration_seconds)
+         AND e.data_volume_kb <=> cast(r.data_volume_kb AS DECIMAL(18,3))""", ["492000"]),
+    ("network_events: subscriber, location, direction, time or quantity missing or wrong",
+     f"""SELECT count(*) FROM {S}.network_events WHERE NOT coalesce(cdr_id IS NOT NULL AND subscriber_id IS NOT NULL
+         AND lga IS NOT NULL AND source_state_code = state_code AND is_billable IS NOT NULL
+         AND event_date = to_date(event_start_ts) AND session_id_format = 'CURRENT'
+         AND (event_type <> 'VOICE_CALL' OR duration_seconds >= 0)
+         AND (event_type <> 'DATA_SESSION' OR data_volume_kb >= 0), false)""", ["0"]),
+    ("network_events: the SIM box answer is not in it",
+     """SELECT count(*) FROM kaelo_dev.information_schema.columns
+        WHERE table_schema = 'silver' AND table_name = 'network_events' AND column_name LIKE '%sim_box%'""", ["0"]),
+    ("recharge_events: 205,000 rows, one per event",
+     f"SELECT count(*), count(DISTINCT event_id) FROM {S}.recharge_events", ["205000", "205000"]),
+    ("recharge_events: times and amounts unchanged from Bronze",
+     f"""SELECT count(*) FROM {S}.recharge_events e JOIN {B}.recharge_events_raw r USING (event_id)
+         WHERE string(e.event_ts) = replace(r.event_ts, 'T', ' ') AND e.amount_ngn = double(r.amount_ngn)""", ["205000"]),
+    ("recharge_events: subscriber, location, time or amount missing or wrong",
+     f"""SELECT count(*) FROM {S}.recharge_events WHERE NOT coalesce(subscriber_id IS NOT NULL AND lga IS NOT NULL
+         AND source_state_code = state_code AND event_date = to_date(event_ts) AND amount_ngn >= 0, false)""", ["0"]),
+    ("billing_records: 326,911 rows, one per invoice line and per CDR",
+     f"SELECT count(*), count(DISTINCT invoice_line_id), count(DISTINCT cdr_id) FROM {S}.billing_records",
+     ["326911", "326911", "326911"]),
+    ("billing_records: amounts and dates unchanged from Bronze",
+     f"""SELECT count(*) FROM {S}.billing_records b JOIN {B}.brms_billing_raw r USING (invoice_line_id)
+         WHERE b.rated_amount_ngn = cast(r.rated_amount_ngn AS DECIMAL(12,2)) AND b.rated_amount_ngn >= 0
+         AND string(b.billing_date) = r.billing_date""", ["326911"]),
+    ("billing_records: every bill belongs to a billable event of the same subscriber and service",
+     f"""SELECT count(*) FROM {S}.billing_records b JOIN {S}.network_events e USING (cdr_id)
+         WHERE e.is_billable AND e.msisdn_hash = b.msisdn_hash AND e.event_type = b.service_type""", ["326911"]),
 ]
 
 
