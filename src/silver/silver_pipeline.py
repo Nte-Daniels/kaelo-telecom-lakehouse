@@ -406,3 +406,73 @@ def sim_box_labels():
     return spark.read.table(f"{BRONZE}.network_events_raw").groupBy("msisdn_hash").agg(
         expr("bool_or(try_cast(is_sim_box AS BOOLEAN))").alias("is_sim_box")
     )
+
+
+# ── Q3: SIM Dormancy ─────────────────────────────────────────────────────────
+# Was each activated SIM used in its first 30 days? Gold flags dealers with more
+# than 30% of their judgeable SIMs dormant.
+DORMANCY_DAYS = 30
+
+
+@dp.materialized_view(
+    name="sim_dormancy",
+    comment="One row per SIM activation: whether it was used within 30 days, and the commission paid on it (Q3).",
+    table_properties=SILVER,
+)
+@dp.expect("has_known_subscriber", "is_known_subscriber")
+@dp.expect("has_dealer", "dealer_id IS NOT NULL")
+@dp.expect("has_window", "window_end_date IS NOT NULL")
+@dp.expect("has_commission", "commission_ngn IS NOT NULL")
+def sim_dormancy():
+    network = spark.read.table("network_events")
+    recharges = spark.read.table("recharge_events")
+
+    # The last day covered by BOTH sources. If top-ups arrive late, a SIM that was
+    # only topped up would otherwise look dormant.
+    data_end = network.agg(max_("event_date").alias("network_end")).crossJoin(
+        recharges.agg(max_("event_date").alias("recharge_end"))
+    ).select(expr("CASE WHEN network_end < recharge_end THEN network_end ELSE recharge_end END").alias("data_end_date"))
+
+    # Any sign of life counts: calls, texts and data in either direction, or a top-up.
+    activity = network.select("subscriber_id", "event_date").unionByName(
+        recharges.select("subscriber_id", "event_date")
+    ).groupBy("subscriber_id", "event_date").agg(count("*").alias("events"))
+
+    known = spark.read.table("subscribers").select("subscriber_id", expr("true").alias("is_known"))
+    activations = (
+        spark.read.table("sim_activations")
+            .withColumn("window_end_date", expr(f"date_add(activation_date, {DORMANCY_DAYS})"))
+            .join(known, "subscriber_id", "left")
+            .withColumn("is_known_subscriber", expr("coalesce(is_known, false)"))
+    )
+    used = (
+        activations.select("activation_id", "subscriber_id", "activation_date", "window_end_date")
+            .join(activity, "subscriber_id")
+            .where("event_date BETWEEN activation_date AND window_end_date")
+            .groupBy("activation_id")
+            .agg(sum_("events").alias("events_in_window"), expr("min(event_date)").alias("first_activity_date"))
+    )
+    return (
+        activations.join(used, "activation_id", "left").crossJoin(data_end)
+            # Too new to judge until the data covers the whole 30 days.
+            .withColumn("is_judgeable", expr("is_known_subscriber AND coalesce(window_end_date <= data_end_date, false)"))
+            # NULL means unknown. Missing data must not count against a dealer.
+            .withColumn("is_dormant", expr("CASE WHEN events_in_window > 0 THEN false WHEN is_judgeable THEN true END"))
+            .select(
+                "activation_id",
+                "subscriber_id",
+                "dealer_id",
+                "state_code",
+                "lga",
+                "sim_type",
+                "activation_date",
+                "window_end_date",
+                "is_known_subscriber",
+                "is_judgeable",
+                "is_dormant",
+                expr("coalesce(events_in_window, 0)").alias("events_in_window"),
+                "first_activity_date",
+                "commission_ngn",
+                "_source_file_name",
+            )
+    )

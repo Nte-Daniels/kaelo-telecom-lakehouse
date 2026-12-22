@@ -116,6 +116,26 @@ CHECKS = [
          FROM {S}.sim_box_labels l LEFT JOIN (SELECT msisdn_hash, bool_or(is_suspected_sim_box) AS flagged
          FROM {S}.sim_daily_activity GROUP BY 1) a USING (msisdn_hash)
          LATERAL VIEW explode(array(coalesce(flagged, false))) AS found""", ["5", "0", "0"]),
+    ("Q3: one row per activation; judgeable, dormant and judgeable, dormant but too new",
+     f"""SELECT count(*), count(DISTINCT activation_id), count_if(is_judgeable), count_if(is_judgeable AND is_dormant),
+         count_if(NOT is_judgeable AND is_dormant) FROM {S}.sim_dormancy""", ["500", "500", "400", "85", "0"]),
+    ("Q3: dealers over 30% dormant, and their commission is within 1 naira of 49,853",
+     f"""SELECT count(*), abs(sum(exposure) - 49853) <= 1 FROM (SELECT dealer_id,
+         sum(commission_ngn) FILTER (WHERE is_dormant) AS exposure FROM {S}.sim_dormancy WHERE is_judgeable
+         GROUP BY 1 HAVING count_if(is_dormant) / count(*) > 0.30)""", ["15", "true"]),
+    ("Q3: the same dormant SIMs are found straight from Bronze, without Silver",
+     f"""SELECT count(*), count(b.id), count(q.id) FROM
+         (SELECT a.Name AS id FROM {B}.crm_activations_raw a JOIN {B}.crm_subscribers_raw s ON a.Subscriber_ID__c = s.Name
+          LEFT ANTI JOIN (SELECT msisdn_hash, event_date FROM {B}.network_events_raw
+                          UNION ALL SELECT msisdn_hash, event_date FROM {B}.recharge_events_raw) e
+          ON e.msisdn_hash = sha2(s.MSISDN__c, 256)
+          AND datediff(e.event_date, substr(a.Activation_Timestamp__c, 1, 10)) BETWEEN 0 AND 30
+          WHERE date_add(substr(a.Activation_Timestamp__c, 1, 10), 30) <= '2026-02-10') b
+         FULL JOIN (SELECT activation_id AS id FROM {S}.sim_dormancy WHERE is_judgeable AND is_dormant) q ON b.id = q.id""",
+     ["85", "85", "85"]),
+    ("Q3: missing subscriber, dealer, window or commission",
+     f"""SELECT count(*) FROM {S}.sim_dormancy WHERE NOT coalesce(is_known_subscriber AND dealer_id IS NOT NULL
+         AND window_end_date IS NOT NULL AND commission_ngn >= 0, false)""", ["0"]),
 ]
 
 

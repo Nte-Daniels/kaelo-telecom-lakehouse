@@ -1,6 +1,6 @@
 # Silver design
 
-Status: approved. Build steps 1 to 4 are done; steps 5 and 6 are next. Check with `python src/silver/check_silver.py`.
+Status: approved. Build steps 1 to 5 are done; step 6 is next. Check with `python src/silver/check_silver.py`.
 
 ## Purpose
 Bronze holds what each source sent. Silver turns that into one trusted, joined version that answers the three
@@ -97,9 +97,10 @@ Clustering is measured within each day.
 Impact = outgoing (MO) calls × (₦50 − ₦8). The brief says "calls"; incoming calls aren't bypassed traffic.
 
 ### Q3: `sim_dormancy`
-- `is_judgeable`: activated at least 30 days before the last date with data.
-- `is_dormant`: no NOS or RVMS event in the 30 days after activation.
-- The commission comes from the activation. The dealer's details come from the version valid on that date.
+- `is_judgeable`: activated at least 30 days before the last date covered by both NOS and RVMS, and the subscriber is known.
+- `is_dormant`: no NOS or RVMS event from the activation date to 30 days after it. NULL when that can't be known yet:
+  missing data must not count against a dealer.
+- The commission comes from the activation. Gold adds the dealer's details from the version valid on that date.
 
 Gold then flags dealers with more than 30% of their judgeable SIMs dormant.
 
@@ -134,7 +135,7 @@ Each step is checked against the table above before the next one starts.
    under-billing have not been exercised.
 4. `sim_daily_activity` and `sim_box_labels` (Q2, done). All 5 SIM boxes found, no false alarms. The planted SIM boxes
    are clear-cut, so this proves the logic, not how it would score on real traffic.
-5. `sim_dormancy` (Q3)
+5. `sim_dormancy` (Q3, done). Flags exactly the 15 planted dealers.
 6. `dealers` as SCD2. Real changes arrive with B12.
 
 ## Decisions (all taken as recommended)
