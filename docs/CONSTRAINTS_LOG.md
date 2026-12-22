@@ -9,7 +9,7 @@
 ## Constraint 2: Neon PostgreSQL 512MB Free-Tier Limit
 **Issue:** Full-scale backfill (1.98M network events, 801K recharge events) crashed with `DiskFull` mid-insert.
 **Category:** Pure infrastructure-tier constraint.
-**Resolution:** Scaled backfill to `EVENTS_PER_DAY=12,000`, `RECHARGE_PER_DAY=5,000`, `END_DATE=2026-02-10` (~40 days) → ~480K + 200K rows ≈ 177MB, leaving ~110MB headroom for ~60 days of projected daily injection growth.
+**Resolution:** Scaled backfill to `EVENTS_PER_DAY=12,000`, `RECHARGE_PER_DAY=5,000`, `END_DATE=2026-02-10` (~40 days) → ~480K + 200K rows ≈ 177MB, leaving ~110MB headroom for ~60 days of projected daily injection growth. Measured after the December 2026 regenerate: 200MB in total.
 **Production difference:** Real deployment would use production-sized Postgres, or skip the Postgres hop entirely and ingest NOS/RVMS directly into Databricks via Auto Loader.
 
 ## Constraint 3: Salesforce Developer Edition Data Storage Limit
@@ -30,17 +30,23 @@
 **Current workaround:** Fully clean Salesforce objects (`cleanup_sf.py`) before every rerun.
 **Still open:** `bulk_insert()` has no upsert/dedup protection (unlike Neon's `ON CONFLICT DO NOTHING`). Planned fix: convert to `upsert()` keyed on `Name` (already a natural unique key: `SUB000001`, `DLR0001`, `ACT0000001`) so reruns become safe without manual cleanup.
 
+## Constraint 6: Salesforce Developer Org Expires When Idle
+**Issue:** On 21 December 2026 the org stopped responding ("Stay Tuned... We are setting things up", HTTP 420) and logins were rejected. Last known use was the CRM export on 31 August. Most likely it expired: Salesforce's signup page says developer orgs may be terminated after 45 days of inactivity. Salesforce has not confirmed this for our org.
+**Category:** Infrastructure-tier constraint.
+**Resolution:** Moved to a new org on 22 December 2026. `src/setup_salesforce.py` now creates the objects, fields and permissions, so a lost org can be rebuilt from the repo. The login app is still created by hand.
+**Production difference:** Paid orgs don't expire from inactivity, but keeping the setup in code is standard practice there too.
+
 ---
 
-## Final Working Backfill Numbers (confirmed via clean, fully successful run)
+## Final Working Backfill Numbers (regenerated 22 December 2026, checked in each source and in Bronze)
 
 | Source | Value | Result |
 |---|---|---|
-| Subscribers | 1,000 | 1000/1000 loaded |
+| Subscribers | 1,020 (1,000 + 20 duplicates) | 1020/1020 loaded |
 | Dealers | 150 | 150/150 loaded |
 | SIM Activations | 500 | 500/500 loaded |
-| Network events | 12,000/day × 40 days | 492,000 loaded |
-| Recharge events | 5,000/day × 40 days | 205,000 loaded |
-| Billing records | derived | 452,511 written |
+| Network events | 12,000/day × 41 days | 492,000 loaded |
+| Recharge events | 5,000/day × 41 days | 205,000 loaded |
+| Billing records | derived | 326,911 written (outgoing events only) |
 
 All four source systems (Salesforce/CRM, Neon/NOS, Neon/RVMS, local flat-file/BRMS) fully populated with zero failures on this run.
