@@ -122,6 +122,8 @@ NOS_PATH = "/Volumes/kaelo_dev/bronze/raw_landing/nos/"
     table_properties={"quality": "bronze"}
 )
 @dlt.expect_or_drop("valid_session_id", "session_id IS NOT NULL")
+@dlt.expect("valid_cdr_id", "cdr_id IS NOT NULL")  # kept + flagged: an event with no CDR may itself be leakage
+@dlt.expect("valid_call_direction", "call_direction IN ('MO', 'MT') AND call_direction IS NOT NULL")  # Q1 filters to MO, so a bad value would silently drop out
 @dlt.expect("valid_duration", "duration_seconds >= 0")
 def network_events_raw():
     df = (

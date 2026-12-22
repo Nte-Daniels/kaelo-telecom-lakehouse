@@ -37,7 +37,7 @@ def export_nos_hour(target_date: date, hour: int) -> bool:
     cur = conn.cursor()
     cur.execute(
         """
-        SELECT session_id, cdr_id, msisdn_hash, event_type, origin_cell_id,
+        SELECT session_id, cdr_id, msisdn_hash, event_type, call_direction, origin_cell_id,
                destination_msisdn_hash, event_date, event_start_ts,
                duration_seconds, data_volume_kb, state_code, is_sim_box,
                firmware_version

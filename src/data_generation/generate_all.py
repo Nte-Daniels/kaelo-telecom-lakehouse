@@ -50,7 +50,7 @@ BILLING_PER_DAY   = 20_000
 # SIM Box fraud injection
 SIM_BOX_COUNT     = 50
 ON_NET_SHARE      = 0.40   # share of calls/SMS whose other party is also a Kaelo subscriber
-UNBILLED_RATE     = 0.08   # 8% of CDRs have no billing record
+UNBILLED_RATE     = 0.08   # 8% of billable (MO) events have no billing record
 DORMANT_DEALERS   = 15     # dealers with >30% dormant activations
 
 # Nigerian states + LGAs (sample)
@@ -282,7 +282,9 @@ def generate_network_events(subscribers: list) -> pd.DataFrame:
                 is_incoming = rng.random() < 0.45
 
             session_id  = f"SES{sha256(msisdn + str(current_date) + str(rng.random()))[:12].upper()}"
-            cdr_id      = None if rng.random() < UNBILLED_RATE else f"CDR{session_id[3:]}"
+            cdr_id      = f"CDR{session_id[3:]}"
+            # Data sessions are always started by the subscriber, so they are MO
+            direction   = "MT" if is_incoming and event_type != "DATA_SESSION" else "MO"
             state_code, _ = random_state(rng)
 
             record = {
@@ -290,6 +292,7 @@ def generate_network_events(subscribers: list) -> pd.DataFrame:
                 "cdr_id":               cdr_id,
                 "msisdn_hash":          pool.hashes[msisdn],
                 "event_type":           event_type,
+                "call_direction":       direction,
                 "origin_cell_id":       f"CELL{rng.randint(1000, 9999)}",
                 "destination_msisdn_hash": pool.other_party_hash(rng, msisdn, usable) if event_type in ["VOICE_CALL", "SMS"] else None,
                 "event_date":           str(current_date),
@@ -357,8 +360,9 @@ def generate_billing_records(network_events: pd.DataFrame, subscribers: list) ->
     log.info("Generating billing records...")
     rng = stage_rng("billing_records")
     plans = {sha256(s["MSISDN__c"]): s["Tariff_Plan_ID__c"] for s in subscribers}
-    # Only billed events (cdr_id is not null)
-    billed = network_events[network_events["cdr_id"].notna()].copy()
+    # Only MO events are billable. A leaked event is a billable one with no record here.
+    billable = network_events[network_events["call_direction"] == "MO"]
+    billed = billable[[rng.random() >= UNBILLED_RATE for _ in range(len(billable))]]
     rates  = {"VOICE_CALL": 8.0, "DATA_SESSION": 0.5, "SMS": 4.0}
     records = []
     for _, row in billed.iterrows():
@@ -457,9 +461,10 @@ def push_to_neon(network_events: pd.DataFrame, recharge_events: pd.DataFrame):
         CREATE SCHEMA IF NOT EXISTS ncon_nos;
         CREATE TABLE IF NOT EXISTS ncon_nos.network_events (
             session_id               VARCHAR(50)     PRIMARY KEY,
-            cdr_id                   VARCHAR(50),
+            cdr_id                   VARCHAR(50)     NOT NULL,
             msisdn_hash              VARCHAR(64)     NOT NULL,
             event_type               VARCHAR(20)     NOT NULL,
+            call_direction           VARCHAR(2)      NOT NULL,
             origin_cell_id           VARCHAR(20),
             destination_msisdn_hash  VARCHAR(64),
             event_date               DATE            NOT NULL,
@@ -495,17 +500,17 @@ def push_to_neon(network_events: pd.DataFrame, recharge_events: pd.DataFrame):
 
     # Insert network events in batches
     log.info("Loading network events to Neon...")
-    nos_cols = ["session_id","cdr_id","msisdn_hash","event_type","origin_cell_id",
+    nos_cols = ["session_id","cdr_id","msisdn_hash","event_type","call_direction","origin_cell_id",
                 "destination_msisdn_hash","event_date","event_start_ts",
                 "duration_seconds","data_volume_kb","state_code","is_sim_box","firmware_version"]
     nos_df = network_events[nos_cols].where(pd.notnull(network_events[nos_cols]), None)
     nos_data = [tuple(row) for row in nos_df.values]
     execute_batch(cur,
         """INSERT INTO ncon_nos.network_events
-           (session_id,cdr_id,msisdn_hash,event_type,origin_cell_id,
+           (session_id,cdr_id,msisdn_hash,event_type,call_direction,origin_cell_id,
             destination_msisdn_hash,event_date,event_start_ts,
             duration_seconds,data_volume_kb,state_code,is_sim_box,firmware_version)
-           VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+           VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
            ON CONFLICT (session_id) DO NOTHING""",
         nos_data, page_size=1000
     )
