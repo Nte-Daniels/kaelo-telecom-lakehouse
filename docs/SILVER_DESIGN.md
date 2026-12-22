@@ -1,6 +1,6 @@
 # Silver design
 
-Status: approved. Build steps 1 and 2 are done; steps 3 to 6 are next. Check with `python src/silver/check_silver.py`.
+Status: approved. Build steps 1 to 3 are done; steps 4 to 6 are next. Check with `python src/silver/check_silver.py`.
 
 ## Purpose
 Bronze holds what each source sent. Silver turns that into one trusted, joined version that answers the three
@@ -78,7 +78,8 @@ with `delta.feature.timestampNtz`.
      full day of leakage.
 5. Also store the difference between billed and expected amount, which catches under-billing.
 
-Carries `subscriber_id`, segment, state and LGA for the breakdowns the CFO needs.
+Carries `subscriber_id`, segment, state and LGA for the breakdowns the CFO needs. State and LGA are where the usage
+happened, not the subscriber's home. Units: calls per minute, data per MB (1,024 KB), SMS each.
 
 ### Q2: `sim_daily_activity`
 Voice calls only. One column per signal, plus a combined flag, so an analyst can see why a SIM was flagged:
@@ -126,7 +127,8 @@ Each step is checked against the table above before the next one starts.
 1. `subscribers`, `sim_activations`, `cell_towers`, `tariff_rates` (done)
 2. `network_events`, `recharge_events`, `billing_records` (done). The data has no re-sent files, so their deduplication
    has not been exercised.
-3. `billing_reconciliation` (Q1)
+3. `billing_reconciliation` (Q1, done). No BRMS file is missing and no bill is too low in this data, so `PENDING` and
+   under-billing have not been exercised.
 4. `sim_daily_activity` and `sim_box_labels` (Q2)
 5. `sim_dormancy` (Q3)
 6. `dealers` as SCD2. Real changes arrive with B12.

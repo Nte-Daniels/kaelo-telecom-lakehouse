@@ -6,7 +6,7 @@
 # expectations then count, instead of failing the whole run.
 from pyspark import pipelines as dp
 from pyspark.sql import Window
-from pyspark.sql.functions import broadcast, col, count, expr, max as max_, regexp_extract, row_number, sha2, to_date, when
+from pyspark.sql.functions import broadcast, col, count, expr, max as max_, regexp_extract, row_number, sha2, sum as sum_, to_date, when
 
 BRONZE = "kaelo_dev.bronze"
 SILVER = {"quality": "silver"}
@@ -267,4 +267,78 @@ def billing_records():
         expr("try_cast(billing_date AS DATE)").alias("billing_date"),
         "rating_status",
         "_source_file_name",
+    )
+
+
+# ── Q1: Billing Reconciliation ───────────────────────────────────────────────
+# Matches on cdr_id, never on subscriber: one subscriber has many events and
+# many bills, so that join would multiply rows and hide the gaps.
+@dp.materialized_view(
+    name="billing_reconciliation",
+    comment="One row per billable event: what it should have cost, what was billed, and whether the bill is missing (Q1).",
+    table_properties=SILVER,
+)
+@dp.expect("has_subscriber", "subscriber_id IS NOT NULL AND segment IS NOT NULL")
+@dp.expect("has_location", "state_code IS NOT NULL AND lga IS NOT NULL")
+@dp.expect("has_price", "expected_amount_ngn IS NOT NULL")  # an unpriced event would make leakage look smaller
+@dp.expect("one_bill_per_event", "invoice_line_count <= 1")
+def billing_reconciliation():
+    billing = spark.read.table("billing_records")
+
+    # One row per CDR, so an event with two invoice lines is not counted twice.
+    bills = billing.groupBy("cdr_id").agg(
+        sum_("rated_amount_ngn").alias("billed_amount_ngn"),
+        count("*").alias("invoice_line_count"),
+    )
+    # Days whose BRMS file has arrived. Without this, one late file would look
+    # like a whole day of leakage.
+    billed_days = billing.select(
+        to_date(regexp_extract("_source_file_name", r"(\d{8})", 1), "yyyyMMdd").alias("event_date"),
+        expr("true").alias("bill_file_arrived"),
+    ).where("event_date IS NOT NULL").distinct()
+
+    customers = spark.read.table("subscribers").select("subscriber_id", "segment", "tariff_plan_id")
+    rates = spark.read.table("tariff_rates").select(
+        col("tariff_plan_id").alias("rate_plan_id"), "service_type", "unit", "rate_ngn", "effective_from", "effective_to"
+    )
+    # The rate in force on the day of the event. effective_to is the last day it applies.
+    rate_applies = expr("""tariff_plan_id = rate_plan_id AND event_type = service_type
+        AND event_date >= effective_from AND (effective_to IS NULL OR event_date <= effective_to)""")
+
+    return (
+        spark.read.table("network_events").where("is_billable")
+            .join(broadcast(customers), "subscriber_id", "left")
+            .join(broadcast(rates), rate_applies, "left")
+            .join(bills, "cdr_id", "left")
+            .join(broadcast(billed_days), "event_date", "left")
+            .withColumn("expected_amount_ngn", expr("""CAST(round(CASE unit
+                WHEN 'MIN' THEN duration_seconds * rate_ngn / 60
+                WHEN 'MB' THEN data_volume_kb * rate_ngn / 1024
+                WHEN 'SMS' THEN rate_ngn END, 2) AS DECIMAL(12,2))"""))
+            .withColumn("status", expr("""CASE
+                WHEN invoice_line_count IS NOT NULL THEN 'BILLED'
+                WHEN bill_file_arrived THEN 'UNBILLED'
+                ELSE 'PENDING' END"""))
+            .select(
+                "session_id",
+                "cdr_id",
+                "subscriber_id",
+                "segment",
+                "tariff_plan_id",
+                "event_type",
+                "event_date",
+                "state_code",  # where the usage happened, not the subscriber's home
+                "lga",
+                "duration_seconds",
+                "data_volume_kb",
+                "unit",
+                "rate_ngn",
+                "status",
+                "expected_amount_ngn",
+                "billed_amount_ngn",
+                # Billed minus expected. Negative means under-billed. NULL if there is no bill.
+                expr("billed_amount_ngn - expected_amount_ngn").alias("amount_difference_ngn"),
+                expr("coalesce(invoice_line_count, 0)").alias("invoice_line_count"),
+                "_source_file_name",
+            )
     )

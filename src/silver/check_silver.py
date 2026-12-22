@@ -80,6 +80,26 @@ CHECKS = [
     ("billing_records: every bill belongs to a billable event of the same subscriber and service",
      f"""SELECT count(*) FROM {S}.billing_records b JOIN {S}.network_events e USING (cdr_id)
          WHERE e.is_billable AND e.msisdn_hash = b.msisdn_hash AND e.event_type = b.service_type""", ["326911"]),
+    ("Q1: every billable event appears once: billed, unbilled, pending",
+     f"""SELECT count(*), count(DISTINCT session_id), count_if(status = 'BILLED'), count_if(status = 'UNBILLED'),
+         count_if(status = 'PENDING') FROM {S}.billing_reconciliation""",
+     ["355434", "355434", "326911", "28523", "0"]),
+    ("Q1: leakage is within 1 naira of the generator's 1,851,427",
+     f"""SELECT abs(sum(expected_amount_ngn) - 1851427) <= 1 FROM {S}.billing_reconciliation
+         WHERE status = 'UNBILLED'""", ["true"]),
+    ("Q1: the same unbilled events are found straight from Bronze, without Silver",
+     f"""SELECT count(*), count(q.session_id) FROM (SELECT session_id FROM {B}.network_events_raw e
+         LEFT ANTI JOIN {B}.brms_billing_raw b ON e.cdr_id = b.cdr_id WHERE e.call_direction = 'MO') r
+         FULL JOIN (SELECT session_id FROM {S}.billing_reconciliation WHERE status = 'UNBILLED') q USING (session_id)""",
+     ["28523", "28523"]),
+    ("Q1: missing subscriber, location or price, or more than one bill",
+     f"""SELECT count(*) FROM {S}.billing_reconciliation WHERE NOT coalesce(segment IS NOT NULL AND lga IS NOT NULL
+         AND expected_amount_ngn >= 0 AND invoice_line_count <= 1, false)""", ["0"]),
+    ("Q1: billed amounts more than 1 kobo from the expected price",
+     f"SELECT count_if(abs(amount_difference_ngn) > 0.01) FROM {S}.billing_reconciliation", ["0"]),
+    ("Q1: billed total equals the BRMS files",
+     f"""SELECT (SELECT sum(billed_amount_ngn) FROM {S}.billing_reconciliation)
+         = (SELECT sum(cast(rated_amount_ngn AS DECIMAL(12,2))) FROM {B}.brms_billing_raw)""", ["true"]),
 ]
 
 
