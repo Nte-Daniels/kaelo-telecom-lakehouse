@@ -1,6 +1,6 @@
 # Silver design
 
-Status: draft for review. Nothing here is built yet.
+Status: approved. Build step 1 is done; steps 2 to 6 are next. Check with `python src/silver/check_silver.py`.
 
 ## Purpose
 Bronze holds what each source sent. Silver turns that into one trusted, joined version that answers the three
@@ -60,7 +60,8 @@ strict "which version applied that day" join would match nothing.
 ### Time
 Source timestamps are Lagos wall-clock times without a time zone, except activations, which are labelled `+0000`.
 Treat all of them as the same clock and never convert. A conversion would shift activations by an hour and move
-some onto the wrong day.
+some onto the wrong day. Silver stores them as `TIMESTAMP_NTZ` (no time zone), which Delta needs switched on per table
+with `delta.feature.timestampNtz`.
 
 ### Q1: `billing_reconciliation`
 1. Start from billable events only.
@@ -118,14 +119,14 @@ If the generator changes, update this table.
 
 ## Build order
 Each step is checked against the table above before the next one starts.
-1. `subscribers`, `sim_activations`, `cell_towers`, `tariff_rates`
+1. `subscribers`, `sim_activations`, `cell_towers`, `tariff_rates` (done)
 2. `network_events`, `recharge_events`, `billing_records`
 3. `billing_reconciliation` (Q1)
 4. `sim_daily_activity` and `sim_box_labels` (Q2)
 5. `sim_dormancy` (Q3)
 6. `dealers` as SCD2. Real changes arrive with B12.
 
-## Decisions for Daniel
+## Decisions (all taken as recommended)
 1. **Subscriber history.** Recommended: keep only the current record for now. If a subscriber changes plan, older usage
    would be priced at the new plan, so production needs SCD2 here too. Our data has no plan changes.
 2. **Q2 impact on outgoing calls only.** Recommended. Counting all 50,949 calls would give ₦2,139,858.
