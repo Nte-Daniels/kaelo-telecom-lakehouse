@@ -1,0 +1,348 @@
+"""
+Validates the synthetic data locally, before anything is loaded.
+
+Builds every source in memory and checks that the leakage and fraud signals
+can be found the way Silver will find them: by hashing CRM MSISDNs, joining,
+and applying the brief's rules. Ground truth (is_sim_box, the fraud dealer
+list) is used only to score a result, never to produce it.
+
+Makes no Salesforce, Neon or Databricks calls and writes no files.
+
+Usage, from the repo root:
+    python src/data_generation/validate_generator.py             # every check
+    python src/data_generation/validate_generator.py --only B4   # one fix
+Exits 1 if any check fails.
+"""
+import argparse
+import csv
+import logging
+import os
+import sys
+
+import pandas as pd
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import generate_all as g
+
+NUM_DAYS = (g.END_DATE - g.START_DATE).days + 1
+DORMANCY_DAYS = 30
+FREE_TIER_CRM_RECORDS = 1_700
+
+CHECKS = []
+
+
+def check(fix_id, name):
+    """Register a check. The function returns (passed, measured value as text)."""
+    def register(fn):
+        CHECKS.append((fix_id, name, fn))
+        return fn
+    return register
+
+
+class Data:
+    """Generated sources plus the joins Silver will make."""
+
+    def __init__(self, built):
+        self.subs = pd.DataFrame(built["subscribers"])
+        self.dealers = pd.DataFrame(built["dealers"])
+        self.acts = pd.DataFrame(built["activations"])
+        self.nos = built["network_events"]
+        self.rvms = built["recharge_events"]
+        self.brms = built["billing_records"]
+        self.truth = built.get("ground_truth", {})
+
+        self.subs["msisdn_hash"] = self.subs["MSISDN__c"].map(g.sha256)
+        self.subs["activated"] = pd.to_datetime(self.subs["Activation_Date__c"])
+        # One row per MSISDN. For duplicates, the latest activation date wins.
+        self.current = (self.subs.sort_values(["activated", "Name"])
+                        .drop_duplicates("msisdn_hash", keep="last")
+                        .set_index("msisdn_hash"))
+
+
+def share_in_crm(d, df):
+    return df["msisdn_hash"].isin(d.current.index).mean()
+
+
+# ── Volume ───────────────────────────────────────────────────────────────────
+@check("VOL", "NOS row count unchanged")
+def _(d):
+    want = g.EVENTS_PER_DAY * NUM_DAYS
+    return len(d.nos) == want == 492_000, f"{len(d.nos):,} of 492,000"
+
+
+@check("VOL", "RVMS row count unchanged")
+def _(d):
+    want = g.RECHARGE_PER_DAY * NUM_DAYS
+    return len(d.rvms) == want == 205_000, f"{len(d.rvms):,} of 205,000"
+
+
+@check("VOL", "CRM fits the 5MB Salesforce cap")
+def _(d):
+    n = len(d.subs) + len(d.dealers) + len(d.acts)
+    return n <= FREE_TIER_CRM_RECORDS, f"{n:,} records, about {n * 2 / 1024:.1f}MB"
+
+
+@check("VOL", "IDs unique in every source")
+def _(d):
+    dupes = {
+        "session_id": d.nos["session_id"].duplicated().sum(),
+        "event_id": d.rvms["event_id"].duplicated().sum(),
+        "invoice_line_id": d.brms["invoice_line_id"].duplicated().sum(),
+        "subscriber": d.subs["Name"].duplicated().sum(),
+        "activation": d.acts["Name"].duplicated().sum(),
+    }
+    return not any(dupes.values()), f"{sum(dupes.values())} duplicates"
+
+
+# ── B4: one subscriber population ────────────────────────────────────────────
+@check("B4", "NOS MSISDNs are CRM subscribers")
+def _(d):
+    s = share_in_crm(d, d.nos)
+    return s == 1, f"{s:.2%}"
+
+
+@check("B4", "RVMS MSISDNs are CRM subscribers")
+def _(d):
+    s = share_in_crm(d, d.rvms)
+    return s == 1, f"{s:.2%}"
+
+
+@check("B4", "BRMS MSISDNs are CRM subscribers")
+def _(d):
+    s = share_in_crm(d, d.brms)
+    return s == 1, f"{s:.2%}"
+
+
+@check("B4", "Only ACTIVE subscribers have activity")
+def _(d):
+    hashes = pd.concat([d.nos["msisdn_hash"], d.rvms["msisdn_hash"]])
+    ok = (hashes.map(d.current["Status__c"]) == "ACTIVE").mean()
+    return ok == 1, f"{ok:.2%} of events"
+
+
+@check("B4", "No activity on or before activation day")
+def _(d):
+    events = pd.concat([d.nos[["msisdn_hash", "event_date"]], d.rvms[["msisdn_hash", "event_date"]]])
+    activated = events["msisdn_hash"].map(d.current["activated"])
+    ok = (pd.to_datetime(events["event_date"]) > activated).mean()  # unmatched counts as a failure
+    return ok == 1, f"{ok:.2%} of events are after activation"
+
+
+@check("B4", "BRMS MSISDN matches its NOS event")
+def _(d):
+    m = d.brms.merge(d.nos.dropna(subset=["cdr_id"])[["cdr_id", "msisdn_hash"]],
+                     on="cdr_id", how="left", suffixes=("", "_nos"))
+    ok = (m["msisdn_hash"] == m["msisdn_hash_nos"]).mean()
+    return ok == 1, f"{ok:.2%}"
+
+
+@check("B4", "BRMS tariff plan matches CRM")
+def _(d):
+    ok = (d.brms["msisdn_hash"].map(d.current["Tariff_Plan_ID__c"]) == d.brms["tariff_plan_id"]).mean()
+    return ok == 1, f"{ok:.2%}"
+
+
+@check("B4", "SIM box SIMs are ACTIVE CRM subscribers")
+def _(d):
+    sims = d.nos.loc[d.nos["is_sim_box"].astype(bool), "msisdn_hash"].unique()
+    ok = sum(d.current["Status__c"].get(h) == "ACTIVE" for h in sims)
+    return len(sims) > 0 and ok == len(sims), f"{ok} of {len(sims)}"
+
+
+# ── B5/B6: SIM box signals, computed per SIM per day ─────────────────────────
+def voice_days(d):
+    """One row per SIM per day, with the brief's four SIM box signals."""
+    v = d.nos[d.nos["event_type"] == "VOICE_CALL"].copy()
+    v["incoming"] = v["call_direction"] == "MT"
+    v["start"] = pd.to_datetime(v["event_start_ts"])
+    v["end"] = v["start"] + pd.to_timedelta(v["duration_seconds"], unit="s")
+    v["hour"] = v["start"].dt.hour
+    v = v.sort_values(["msisdn_hash", "event_date", "start"])
+    keys = ["msisdn_hash", "event_date"]
+    gap = (v["start"] - v.groupby(keys)["end"].shift()).dt.total_seconds()
+    v["clustered"] = gap.between(0, 60)
+    day = v.groupby(keys).agg(calls=("start", "size"), incoming=("incoming", "mean"),
+                              clustered=("clustered", "mean"), hours=("hour", "nunique"))
+    day["high_volume"] = day["calls"] > 200
+    day["all_four"] = (day["high_volume"] & (day["incoming"] < 0.05)
+                       & (day["clustered"] >= 0.8) & (day["hours"] > 20))
+    return day
+
+
+def sims(day, signal):
+    return set(day.index[day[signal]].get_level_values("msisdn_hash"))
+
+
+def true_sim_boxes(d):
+    return set(d.nos.loc[d.nos["is_sim_box"].astype(bool), "msisdn_hash"])
+
+
+def true_heavy_users(d):
+    return {g.sha256(m) for m in d.truth["heavy_users"]}
+
+
+@check("B5/B6", "Volume alone (>200 calls) also flags the heavy users")
+def _(d):
+    found, boxes, heavy = sims(voice_days(d), "high_volume"), true_sim_boxes(d), true_heavy_users(d)
+    ok = 2 <= len(heavy) <= 3 and not heavy & boxes and found == boxes | heavy
+    return ok, f"{len(found)} flagged: {len(found & boxes)} SIM boxes, {len(found & heavy)} of {len(heavy)} heavy users"
+
+
+@check("B5/B6", "All four signals flag exactly the 5 SIM boxes, every day")
+def _(d):
+    day, boxes = voice_days(d), true_sim_boxes(d)
+    found, days = sims(day, "all_four"), int(day["all_four"].sum())
+    ok = found == boxes and len(boxes) == 5 and days == 5 * NUM_DAYS
+    return ok, f"{len(found & boxes)} of {len(boxes)} found, {len(found - boxes)} false alarms, {days} SIM-days"
+
+
+@check("B5/B6", "Heavy users look legitimate: enterprise, ~40% MT, daytime")
+def _(d):
+    heavy = true_heavy_users(d)
+    day = voice_days(d).query("msisdn_hash in @heavy")
+    segments = {d.current.at[h, "Subscriber_Segment__c"] for h in heavy}
+    v = d.nos[d.nos["msisdn_hash"].isin(heavy) & (d.nos["event_type"] == "VOICE_CALL")]
+    hours = pd.to_datetime(v["event_start_ts"]).dt.hour
+    mt = (v["call_direction"] == "MT").mean()
+    ok = segments == {"ENTERPRISE"} and 0.35 <= mt <= 0.45 and hours.between(7, 19).all() and day["high_volume"].all()
+    return ok, f"{mt:.1%} MT, hours {hours.min()}-{hours.max()}, min {day['calls'].min()} calls/day"
+
+
+@check("B5/B6", "Ordinary voice and SMS is about 45% incoming")
+def _(d):
+    special = true_sim_boxes(d) | true_heavy_users(d)
+    o = d.nos[~d.nos["msisdn_hash"].isin(special) & (d.nos["event_type"] != "DATA_SESSION")]
+    s = (o["call_direction"] == "MT").mean()
+    return 0.42 <= s <= 0.48, f"{s:.1%}"
+
+
+# ── B7: dealer commission fraud ──────────────────────────────────────────────
+@check("B7", "Activations agree with the subscriber record")
+def _(d):
+    m = d.acts.merge(d.subs, left_on="Subscriber_ID__c", right_on="Name", suffixes=("", "_sub"))
+    ok = ((m["Dealer_ID__c"] == m["Dealer_ID__c_sub"])
+          & (m["Activation_Timestamp__c"].str[:10] == m["Activation_Date__c"])).sum()
+    distinct = d.acts["Subscriber_ID__c"].nunique()
+    return ok == distinct == len(d.acts), f"{ok} of {len(d.acts)} agree, {distinct} distinct subscribers"
+
+
+@check("B7", "30-day dormancy rule flags exactly the 15 fraud dealers")
+def _(d):
+    a = d.acts.merge(d.subs[["Name", "msisdn_hash"]], left_on="Subscriber_ID__c", right_on="Name",
+                     suffixes=("", "_sub"))
+    a["activated"] = pd.to_datetime(a["Activation_Timestamp__c"].str[:10])
+    # Too new to judge: the 30 days must be fully covered by the data
+    a = a[a["activated"] + pd.Timedelta(days=DORMANCY_DAYS) <= pd.Timestamp(g.END_DATE)]
+    events = pd.concat([d.nos[["msisdn_hash", "event_date"]],
+                        d.rvms[["msisdn_hash", "event_date"]]]).drop_duplicates()
+    m = a.merge(events, on="msisdn_hash")
+    days = (pd.to_datetime(m["event_date"]) - m["activated"]).dt.days
+    a["dormant"] = ~a["Name"].isin(m.loc[days.between(0, DORMANCY_DAYS), "Name"])
+    rate = a.groupby("Dealer_ID__c")["dormant"].mean()
+    found = set(rate[rate > 0.30].index)
+    truth = set(d.truth["fraud_dealers"])
+    exposure = a.loc[a["dormant"] & a["Dealer_ID__c"].isin(found), "Activation_Commission_NGN__c"].sum()
+    return found == truth and len(truth) == 15, (
+        f"{len(found & truth)} of {len(truth)} found, {len(found - truth)} false alarms, exposure ₦{exposure:,.0f}")
+
+
+# ── B8: tariff rates ─────────────────────────────────────────────────────────
+@check("B8", "BRMS amounts recompute from the tariff rates")
+def _(d):
+    rates = pd.DataFrame(g.tariff_reference_rows())
+    key = ["tariff_plan_id", "service_type"]  # only MO is billed, so no direction
+    unique = not rates.duplicated(key).any()
+    b = d.brms.merge(d.nos[["cdr_id", "duration_seconds", "data_volume_kb"]], on="cdr_id")
+    b = b.merge(rates, on=key, how="left")
+    units = b["duration_seconds"] / 60
+    units = units.where(b["unit"] != "SMS", 1).where(b["unit"] != "MB", b["data_volume_kb"].astype(float) / 1024)
+    ok = ((units * b["rate_ngn"]).sub(b["rated_amount_ngn"]).abs() <= 0.011).mean()
+    return unique and len(b) == len(d.brms) and ok == 1, f"{ok:.2%} of {len(b):,} records"
+
+
+# ── B9: duplicate subscribers ────────────────────────────────────────────────
+@check("B9", "20 duplicate MSISDNs, resolved by latest activation date")
+def _(d):
+    dup = d.subs[d.subs["MSISDN__c"].duplicated(keep=False)]
+    n = dup["MSISDN__c"].nunique()
+    billed = d.brms.drop_duplicates("msisdn_hash").set_index("msisdn_hash")["tariff_plan_id"]
+    hashes = dup["msisdn_hash"].unique()
+    ok = sum(d.current.at[h, "Tariff_Plan_ID__c"] == billed.get(h) for h in hashes)
+    return n == 20 and len(dup) == 40 and ok == n, f"{n} duplicated, {ok} resolve to the billed plan"
+
+
+# ── B10: unbilled means missing from BRMS ────────────────────────────────────
+@check("B10", "Every NOS event has a unique cdr_id")
+def _(d):
+    nulls = d.nos["cdr_id"].isna().sum()
+    return nulls == 0 and d.nos["cdr_id"].is_unique, f"{nulls:,} null"
+
+
+@check("B10", "Q1 on billable (MO) events finds 7-9% unbilled")
+def _(d):
+    # The rule Silver will apply: only MO events are billable
+    billable = d.nos[d.nos["call_direction"] == "MO"]
+    s = (~billable["cdr_id"].isin(d.brms["cdr_id"])).mean()
+    naive = (~d.nos["cdr_id"].isin(d.brms["cdr_id"])).mean()
+    return 0.07 <= s <= 0.09, f"{s:.2%} of {len(billable):,} MO events (without the MO filter: {naive:.1%})"
+
+
+@check("B10", "MT events have no BRMS record")
+def _(d):
+    mt = d.nos[d.nos["call_direction"] == "MT"]
+    n = mt["cdr_id"].isin(d.brms["cdr_id"]).sum()
+    return len(mt) > 0 and n == 0, f"{n} of {len(mt):,} MT events billed"
+
+
+@check("B10", "No BRMS record without a NOS event")
+def _(d):
+    n = (~d.brms["cdr_id"].isin(d.nos["cdr_id"])).sum()
+    return n == 0, f"{n} orphans"
+
+
+# ── B11: one location source ─────────────────────────────────────────────────
+@check("B11", "Event state matches its cell in the tower reference")
+def _(d):
+    path = os.path.join(g.OUTPUT_DIR, "tower_reference.csv")
+    with open(path, newline="", encoding="utf-8") as f:
+        tower = {r["cell_id"]: r["state_code"] for r in csv.DictReader(f)}
+    cells = pd.concat([d.nos["origin_cell_id"], d.rvms["redemption_cell_id"]])
+    states = pd.concat([d.nos["state_code"], d.rvms["state_code"]])
+    ok = (cells.map(tower) == states).mean()
+    return ok == 1, f"{ok:.2%}"
+
+
+# ── NULL handling ────────────────────────────────────────────────────────────
+@check("NULL", "No NaN in rows sent to Postgres")
+def _(d):
+    n = sum(v != v for df in (d.nos, d.rvms) for row in g.to_db_rows(df) for v in row)
+    return n == 0, f"{n:,} NaN values"
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--only", help="Run one group, e.g. B4")
+    args = parser.parse_args()
+    sys.stdout.reconfigure(encoding="utf-8")
+    logging.getLogger().setLevel(logging.WARNING)
+
+    selected = [c for c in CHECKS if not args.only or c[0] == args.only]
+    if not selected:
+        parser.error(f"unknown group {args.only}; choose from {sorted({c[0] for c in CHECKS})}")
+
+    data = Data(g.build_all())
+    failed = 0
+    for fix_id, name, fn in selected:
+        try:
+            ok, measured = fn(data)
+        except (KeyError, AttributeError) as e:
+            # The column or function this check needs doesn't exist yet
+            ok, measured = False, f"missing {e}"
+        failed += not ok
+        print(f"{'PASS' if ok else 'FAIL'}  {fix_id:<6} {name:<58} {measured}")
+    print(f"\n{len(selected) - failed} passed, {failed} failed")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -12,10 +12,10 @@ import csv
 import hashlib
 import random
 import logging
+from bisect import bisect_left
 from datetime import datetime, timedelta, date
 from typing import Optional
 import pandas as pd
-import numpy as np
 from faker import Faker
 from dotenv import load_dotenv
 from simple_salesforce import Salesforce
@@ -27,10 +27,8 @@ from psycopg2.extras import execute_batch
 
 # ── Setup ────────────────────────────────────────────────────────────────────
 load_dotenv()
+SEED = 42
 fake = Faker("en_GB")
-Faker.seed(42)
-random.seed(42)
-np.random.seed(42)
 
 logging.basicConfig(
     level=logging.INFO,
@@ -51,6 +49,7 @@ BILLING_PER_DAY   = 20_000
 
 # SIM Box fraud injection
 SIM_BOX_COUNT     = 50
+ON_NET_SHARE      = 0.40   # share of calls/SMS whose other party is also a Kaelo subscriber
 UNBILLED_RATE     = 0.08   # 8% of CDRs have no billing record
 DORMANT_DEALERS   = 15     # dealers with >30% dormant activations
 
@@ -86,39 +85,74 @@ os.makedirs(OUTPUT_DIR, exist_ok=True)
 def sha256(value: str) -> str:
     return hashlib.sha256(value.encode()).hexdigest()
 
-def random_msisdn() -> str:
+def stage_rng(stage: str) -> random.Random:
+    """One seeded generator per stage, so changing one stage never shifts another."""
+    return random.Random(f"{SEED}-{stage}")
+
+def random_msisdn(rng: random.Random) -> str:
     prefixes = ["0703", "0706", "0803", "0806", "0810", "0813",
                 "0814", "0816", "0903", "0906", "0913"]
-    return random.choice(prefixes) + str(random.randint(1000000, 9999999))
+    return rng.choice(prefixes) + str(rng.randint(1000000, 9999999))
 
-def random_state():
-    return random.choice(NIGERIAN_STATES)
+def random_state(rng: random.Random):
+    return rng.choice(NIGERIAN_STATES)
 
-def random_lga(state_code: str) -> str:
+def random_lga(rng: random.Random, state_code: str) -> str:
     lgas = LGAS.get(state_code, ["Central LGA", "North LGA", "South LGA"])
-    return random.choice(lgas)
+    return rng.choice(lgas)
 
-def random_date(start: date, end: date) -> date:
+def random_date(rng: random.Random, start: date, end: date) -> date:
     delta = (end - start).days
-    return start + timedelta(days=random.randint(0, delta))
+    return start + timedelta(days=rng.randint(0, delta))
 
-def random_ts(start: date, end: date) -> datetime:
-    d = random_date(start, end)
+def random_ts(rng: random.Random, start: date, end: date) -> datetime:
+    d = random_date(rng, start, end)
     return datetime(d.year, d.month, d.day,
-                    random.randint(0, 23),
-                    random.randint(0, 59),
-                    random.randint(0, 59))
+                    rng.randint(0, 23),
+                    rng.randint(0, 59),
+                    rng.randint(0, 59))
+
+
+class SubscriberPool:
+    """The CRM subscribers allowed to generate usage. NOS and RVMS draw from here only."""
+
+    def __init__(self, subscribers: list):
+        self.crm_msisdns = {s["MSISDN__c"] for s in subscribers}
+        self.active = sorted(
+            (s for s in subscribers if s["Status__c"] == "ACTIVE"),
+            key=lambda s: (s["Activation_Date__c"], s["Name"]),
+        )
+        self.activation_dates = [s["Activation_Date__c"] for s in self.active]
+        self.hashes = {s["MSISDN__c"]: sha256(s["MSISDN__c"]) for s in self.active}
+
+    def on(self, day: date) -> list:
+        """MSISDNs usable on a day: activated on an earlier day."""
+        n = bisect_left(self.activation_dates, str(day))
+        return [s["MSISDN__c"] for s in self.active[:n]]
+
+    def other_party_hash(self, rng: random.Random, msisdn: str, usable: list) -> str:
+        """The far end of a call or SMS: another active subscriber, or a number on another network."""
+        if rng.random() < ON_NET_SHARE:
+            other = rng.choice(usable)
+            while other == msisdn:
+                other = rng.choice(usable)
+            return self.hashes[other]
+        other = random_msisdn(rng)
+        while other in self.crm_msisdns:
+            other = random_msisdn(rng)
+        return sha256(other)
 
 
 # ── 1. Generate Subscribers ───────────────────────────────────────────────────
 def generate_subscribers() -> list[dict]:
     log.info(f"Generating {NUM_SUBSCRIBERS} subscribers...")
-    segments = random.choices(
+    rng = stage_rng("subscribers")
+    segments = rng.choices(
         ["PREPAID", "POSTPAID", "ENTERPRISE"],
         weights=[70, 25, 5],
         k=NUM_SUBSCRIBERS
     )
-    statuses = random.choices(
+    statuses = rng.choices(
         ["ACTIVE", "SUSPENDED", "PORTED_OUT", "TERMINATED"],
         weights=[85, 8, 4, 3],
         k=NUM_SUBSCRIBERS
@@ -126,21 +160,21 @@ def generate_subscribers() -> list[dict]:
     subscribers = []
     msisdns = set()
     for i in range(NUM_SUBSCRIBERS):
-        msisdn = random_msisdn()
+        msisdn = random_msisdn(rng)
         while msisdn in msisdns:
-            msisdn = random_msisdn()
+            msisdn = random_msisdn(rng)
         msisdns.add(msisdn)
-        state_code, state_name = random_state()
-        lga = random_lga(state_code)
-        dealer_id = f"DLR{str(random.randint(1, NUM_DEALERS)).zfill(4)}"
+        state_code, state_name = random_state(rng)
+        lga = random_lga(rng, state_code)
+        dealer_id = f"DLR{str(rng.randint(1, NUM_DEALERS)).zfill(4)}"
         sub = {
             "Name":                     f"SUB{str(i+1).zfill(6)}",
             "MSISDN__c":                msisdn,
             "Subscriber_Segment__c":    segments[i],
-            "Tariff_Plan_ID__c":        random.choice(TARIFF_PLANS),
+            "Tariff_Plan_ID__c":        rng.choice(TARIFF_PLANS),
             "Home_LGA_Code__c":         lga,
             "Home_State_Code__c":       state_code[:5],
-            "Activation_Date__c":       str(random_date(date(2021,1,1), END_DATE)),
+            "Activation_Date__c":       str(random_date(rng, date(2021,1,1), END_DATE)),
             "Status__c":                statuses[i],
             "Dealer_ID__c":             dealer_id,
         }
@@ -152,21 +186,23 @@ def generate_subscribers() -> list[dict]:
 # ── 2. Generate Dealers ───────────────────────────────────────────────────────
 def generate_dealers() -> list[dict]:
     log.info(f"Generating {NUM_DEALERS} dealers...")
-    tiers = random.choices(
+    rng = stage_rng("dealers")
+    fake.seed_instance(SEED)
+    tiers = rng.choices(
         ["STANDARD", "SILVER", "GOLD", "PLATINUM"],
         weights=[50, 30, 15, 5],
         k=NUM_DEALERS
     )
     rates = {"STANDARD": 0.0200, "SILVER": 0.0250, "GOLD": 0.0300, "PLATINUM": 0.0400}
-    types = random.choices(
+    types = rng.choices(
         ["MASTER_DEALER", "SUB_DEALER", "AGENT"],
         weights=[10, 30, 60],
         k=NUM_DEALERS
     )
     dealers = []
     for i in range(NUM_DEALERS):
-        state_code, state_name = random_state()
-        lga = random_lga(state_code)
+        state_code, state_name = random_state(rng)
+        lga = random_lga(rng, state_code)
         tier = tiers[i]
 
         # Inject dormant dealer fraud for first DORMANT_DEALERS
@@ -183,7 +219,7 @@ def generate_dealers() -> list[dict]:
             "Commission_Tier__c":   tier,
             "Commission_Rate__c":   rates[tier],
             "Status__c":            status,
-            "Activation_Date__c":   str(random_date(date(2011,1,1), date(2024,12,31))),
+            "Activation_Date__c":   str(random_date(rng, date(2011,1,1), date(2024,12,31))),
         }
         dealers.append(dealer)
     log.info(f"Generated {len(dealers)} dealers")
@@ -193,15 +229,16 @@ def generate_dealers() -> list[dict]:
 # ── 3. Generate SIM Activations ───────────────────────────────────────────────
 def generate_activations(subscribers: list, dealers: list) -> list[dict]:
     log.info(f"Generating {NUM_ACTIVATIONS} SIM activations...")
+    rng = stage_rng("activations")
     commission_base = {"STANDARD": 500, "SILVER": 750, "GOLD": 1000, "PLATINUM": 1500}
     activations = []
     for i in range(NUM_ACTIVATIONS):
-        sub     = random.choice(subscribers)
-        dealer  = random.choice(dealers)
+        sub     = rng.choice(subscribers)
+        dealer  = rng.choice(dealers)
         tier    = dealer["Commission_Tier__c"]
-        state_code, _ = random_state()
-        lga     = random_lga(state_code)
-        ts      = random_ts(START_DATE, END_DATE)
+        state_code, _ = random_state(rng)
+        lga     = random_lga(rng, state_code)
+        ts      = random_ts(rng, START_DATE, END_DATE)
         act = {
             "Name":                         f"ACT{str(i+1).zfill(7)}",
             "Subscriber_ID__c":             sub["Name"],
@@ -209,7 +246,7 @@ def generate_activations(subscribers: list, dealers: list) -> list[dict]:
             "LGA_Code__c":                  lga,
             "State_Code__c":                state_code[:5],
             "SIM_Type__c":                  sub["Subscriber_Segment__c"],
-            "Activation_Commission_NGN__c": commission_base[tier] + random.randint(-50, 50),
+            "Activation_Commission_NGN__c": commission_base[tier] + rng.randint(-50, 50),
             "Activation_Timestamp__c":      ts.strftime("%Y-%m-%dT%H:%M:%S.000+0000"),
         }
         activations.append(act)
@@ -218,45 +255,51 @@ def generate_activations(subscribers: list, dealers: list) -> list[dict]:
 
 
 # ── 4. Generate Network Events (NOS → Neon) ───────────────────────────────────
-def generate_network_events() -> pd.DataFrame:
+def generate_network_events(subscribers: list) -> pd.DataFrame:
     log.info("Generating network events...")
+    rng = stage_rng("network_events")
     records = []
-    sim_box_msisdns = [random_msisdn() for _ in range(SIM_BOX_COUNT)]
+    pool = SubscriberPool(subscribers)
+    # SIM box SIMs are real subscribers, usable from the first day
+    sim_box_msisdns = set(rng.sample(pool.on(START_DATE), SIM_BOX_COUNT))
+    sim_box_list = sorted(sim_box_msisdns)
 
     current_date = START_DATE
     while current_date <= END_DATE:
+        usable   = pool.on(current_date)
+        ordinary = [m for m in usable if m not in sim_box_msisdns]
         for _ in range(EVENTS_PER_DAY):
             # Inject SIM Box traffic
-            if random.random() < 0.005:
-                msisdn      = random.choice(sim_box_msisdns)
+            if rng.random() < 0.005:
+                msisdn      = rng.choice(sim_box_list)
                 event_type  = "VOICE_CALL"
-                duration    = random.randint(30, 180)
-                is_incoming = random.random() < 0.02
+                duration    = rng.randint(30, 180)
+                is_incoming = rng.random() < 0.02
             else:
-                msisdn      = random_msisdn()
-                event_type  = random.choice(EVENT_TYPES)
-                duration    = random.randint(10, 3600) if event_type != "SMS" else 0
-                is_incoming = random.random() < 0.45
+                msisdn      = rng.choice(ordinary)
+                event_type  = rng.choice(EVENT_TYPES)
+                duration    = rng.randint(10, 3600) if event_type != "SMS" else 0
+                is_incoming = rng.random() < 0.45
 
-            session_id  = f"SES{sha256(msisdn + str(current_date) + str(random.random()))[:12].upper()}"
-            cdr_id      = None if random.random() < UNBILLED_RATE else f"CDR{session_id[3:]}"
-            state_code, _ = random_state()
+            session_id  = f"SES{sha256(msisdn + str(current_date) + str(rng.random()))[:12].upper()}"
+            cdr_id      = None if rng.random() < UNBILLED_RATE else f"CDR{session_id[3:]}"
+            state_code, _ = random_state(rng)
 
             record = {
                 "session_id":           session_id,
                 "cdr_id":               cdr_id,
-                "msisdn_hash":          sha256(msisdn),
+                "msisdn_hash":          pool.hashes[msisdn],
                 "event_type":           event_type,
-                "origin_cell_id":       f"CELL{random.randint(1000, 9999)}",
-                "destination_msisdn_hash": sha256(random_msisdn()) if event_type in ["VOICE_CALL", "SMS"] else None,
+                "origin_cell_id":       f"CELL{rng.randint(1000, 9999)}",
+                "destination_msisdn_hash": pool.other_party_hash(rng, msisdn, usable) if event_type in ["VOICE_CALL", "SMS"] else None,
                 "event_date":           str(current_date),
                 "event_start_ts":       datetime(current_date.year, current_date.month, current_date.day,
-                                                  random.randint(0,23), random.randint(0,59), random.randint(0,59)),
+                                                  rng.randint(0,23), rng.randint(0,59), rng.randint(0,59)),
                 "duration_seconds":     duration,
-                "data_volume_kb":       round(random.uniform(100, 50000), 3) if event_type == "DATA_SESSION" else None,
+                "data_volume_kb":       round(rng.uniform(100, 50000), 3) if event_type == "DATA_SESSION" else None,
                 "state_code":           state_code,
                 "is_sim_box":           msisdn in sim_box_msisdns,
-                "firmware_version":     random.choice(["v23.1", "v24.2"]),
+                "firmware_version":     rng.choice(["v23.1", "v24.2"]),
             }
             records.append(record)
         current_date += timedelta(days=1)
@@ -267,36 +310,39 @@ def generate_network_events() -> pd.DataFrame:
 
 
 # ── 5. Generate Recharge Events (RVMS → Neon) ────────────────────────────────
-def generate_recharge_events() -> pd.DataFrame:
+def generate_recharge_events(subscribers: list) -> pd.DataFrame:
     log.info("Generating recharge events...")
+    rng = stage_rng("recharge_events")
+    pool = SubscriberPool(subscribers)
     records = []
     current_date = START_DATE
     while current_date <= END_DATE:
+        usable = pool.on(current_date)
         for _ in range(RECHARGE_PER_DAY):
-            msisdn      = random_msisdn()
-            event_type  = random.choices(
+            msisdn      = rng.choice(usable)
+            event_type  = rng.choices(
                 ["VOUCHER_REDEEMED", "AIRTIME_TRANSFER", "BUNDLE_PURCHASE"],
                 weights=[50, 20, 30]
             )[0]
-            bundle = random.choice(BUNDLE_TYPES) if event_type == "BUNDLE_PURCHASE" else None
+            bundle = rng.choice(BUNDLE_TYPES) if event_type == "BUNDLE_PURCHASE" else None
             amount = {
-                "VOUCHER_REDEEMED":  random.choice([100, 200, 500, 1000, 2000]),
-                "AIRTIME_TRANSFER":  random.randint(50, 500),
-                "BUNDLE_PURCHASE":   random.choice([300, 500, 1000, 2000, 5000]),
+                "VOUCHER_REDEEMED":  rng.choice([100, 200, 500, 1000, 2000]),
+                "AIRTIME_TRANSFER":  rng.randint(50, 500),
+                "BUNDLE_PURCHASE":   rng.choice([300, 500, 1000, 2000, 5000]),
             }[event_type]
-            state_code, _ = random_state()
+            state_code, _ = random_state(rng)
             record = {
-                "event_id":             f"RCH{sha256(msisdn + str(current_date) + str(random.random()))[:12].upper()}",
+                "event_id":             f"RCH{sha256(msisdn + str(current_date) + str(rng.random()))[:12].upper()}",
                 "op_type":              "INSERT",
-                "msisdn_hash":          sha256(msisdn),
+                "msisdn_hash":          pool.hashes[msisdn],
                 "event_type":           event_type,
-                "voucher_pin_hash":     sha256(str(random.randint(100000000000000, 999999999999999))),
-                "redemption_cell_id":   f"CELL{random.randint(1000, 9999)}",
+                "voucher_pin_hash":     sha256(str(rng.randint(100000000000000, 999999999999999))),
+                "redemption_cell_id":   f"CELL{rng.randint(1000, 9999)}",
                 "amount_ngn":           amount,
                 "bundle_type":          bundle,
                 "event_date":           str(current_date),
                 "event_ts":             datetime(current_date.year, current_date.month, current_date.day,
-                                                  random.randint(0,23), random.randint(0,59), random.randint(0,59)),
+                                                  rng.randint(0,23), rng.randint(0,59), rng.randint(0,59)),
                 "state_code":           state_code,
             }
             records.append(record)
@@ -307,8 +353,10 @@ def generate_recharge_events() -> pd.DataFrame:
 
 
 # ── 6. Generate Billing Records (BRMS → flat file) ───────────────────────────
-def generate_billing_records(network_events: pd.DataFrame) -> pd.DataFrame:
+def generate_billing_records(network_events: pd.DataFrame, subscribers: list) -> pd.DataFrame:
     log.info("Generating billing records...")
+    rng = stage_rng("billing_records")
+    plans = {sha256(s["MSISDN__c"]): s["Tariff_Plan_ID__c"] for s in subscribers}
     # Only billed events (cdr_id is not null)
     billed = network_events[network_events["cdr_id"].notna()].copy()
     rates  = {"VOICE_CALL": 8.0, "DATA_SESSION": 0.5, "SMS": 4.0}
@@ -323,8 +371,8 @@ def generate_billing_records(network_events: pd.DataFrame) -> pd.DataFrame:
             "service_type":     row["event_type"],
             "rated_amount_ngn": amount,
             "billing_date":     row["event_date"],
-            "tariff_plan_id":   random.choice(TARIFF_PLANS),
-            "rating_status":    random.choices(["RATED", "ADJUSTED"], weights=[95, 5])[0],
+            "tariff_plan_id":   plans[row["msisdn_hash"]],
+            "rating_status":    rng.choices(["RATED", "ADJUSTED"], weights=[95, 5])[0],
         }
         records.append(record)
     df = pd.DataFrame(records)
@@ -493,24 +541,34 @@ def write_billing_files(billing_records: pd.DataFrame):
     log.info(f"✅ BRMS: billing files written to {billing_dir}")
 
 
+# ── 10. Build everything in memory (no loading) ───────────────────────────────
+def build_crm() -> dict:
+    subscribers = generate_subscribers()
+    dealers     = generate_dealers()
+    activations = generate_activations(subscribers, dealers)
+    return {"subscribers": subscribers, "dealers": dealers, "activations": activations}
+
+
+def build_all() -> dict:
+    data = build_crm()
+    data["network_events"]  = generate_network_events(data["subscribers"])
+    data["recharge_events"] = generate_recharge_events(data["subscribers"])
+    data["billing_records"] = generate_billing_records(data["network_events"], data["subscribers"])
+    return data
+
+
 # ── Main ──────────────────────────────────────────────────────────────────────
 if __name__ == "__main__":
     log.info("=" * 60)
     log.info("Kaelo Telecoms Data Generator — Starting")
     log.info("=" * 60)
 
-    # Generate all data
-    subscribers     = generate_subscribers()
-    dealers         = generate_dealers()
-    activations     = generate_activations(subscribers, dealers)
-    network_events  = generate_network_events()
-    recharge_events = generate_recharge_events()
-    billing_records = generate_billing_records(network_events)
+    data = build_all()
 
     # Load to sources
-    push_to_salesforce(subscribers, dealers, activations)
-    push_to_neon(network_events, recharge_events)
-    write_billing_files(billing_records)
+    push_to_salesforce(data["subscribers"], data["dealers"], data["activations"])
+    push_to_neon(data["network_events"], data["recharge_events"])
+    write_billing_files(data["billing_records"])
 
     log.info("=" * 60)
     log.info("✅ Kaelo Telecoms Data Generator — Complete")

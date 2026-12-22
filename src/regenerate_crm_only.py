@@ -13,13 +13,11 @@ import os
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "data_generation"))
-from generate_all import generate_subscribers, generate_dealers, generate_activations, push_to_salesforce
+from generate_all import build_crm, push_to_salesforce
 
 if __name__ == "__main__":
-    subscribers = generate_subscribers()
-    dealers = generate_dealers()
-    activations = generate_activations(subscribers, dealers)
+    crm = build_crm()
 
-    push_to_salesforce(subscribers, dealers, activations)
+    push_to_salesforce(crm["subscribers"], crm["dealers"], crm["activations"])
 
     print("CRM-only regeneration and push complete.")
