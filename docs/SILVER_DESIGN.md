@@ -97,7 +97,34 @@ extract can't close dealers.
 - `is_sim_box` is removed and kept only in `sim_box_labels`, so detection can't use the answer by accident.
 
 ### Billing records
-A bill with no `invoice_line_id` is kept and flagged. Dropping it would make usage that was billed look like leakage.
+A line with no `invoice_line_id` or no `cdr_id` is kept and flagged. Dropping it would hide a billing problem, and could make
+usage that was billed look like leakage.
+
+### Credit notes and adjustments
+A credit note gives back money that was charged, usually in a later file than the charge. The company chose to give it up,
+so it isn't leakage.
+
+| `rating_status` | Has a `cdr_id`? | Counts as |
+|---|---|---|
+| `RATED` | yes | the charge |
+| `ADJUSTED` | yes | the charge, or a correction added to it (plus or minus) |
+| `CREDIT_NOTE` (new) | usually | money given back, always negative |
+| `TAX` (new) | no | neither: kept for the file count, never part of billed usage |
+
+**Status of an event in Q1**
+
+| Situation | Status |
+|---|---|
+| Charged, and credits cover the whole charge | `CREDITED` (new) |
+| Charged, and partly credited | `BILLED` |
+| Credited but never charged | `UNBILLED`, or `PENDING` without that day's file, and flagged. Nothing was collected, so calling it credited would hide leakage |
+
+- `billing_reconciliation` gets `credited_amount_ngn` and `is_credit_without_charge`. `billed_amount_ngn` is the charge before
+  credits, so a refund never looks like under-billing.
+- Matching stays on `cdr_id` alone, not on date, so a credit finds its charge in an older file.
+- **A line without a `cdr_id` is kept and flagged in Bronze and Silver, no longer dropped.** The file count then matches, so
+  one such line can't hold a whole day. It matches no event, and `billing_records` shows it for investigation.
+- Tested with six lines in the file of 12 February (`src/data_generation/add_billing_corrections.py`).
 
 ### Time
 Source timestamps are Lagos wall-clock times without a time zone, except activations, which are labelled `+0000`.
@@ -110,7 +137,8 @@ with `delta.feature.timestampNtz`.
 2. LEFT JOIN `billing_records` on `cdr_id`. Never on subscriber.
 3. Price each event with the plan the subscriber was on that day, and the rate in force that day.
 4. Set `status`:
-   - `BILLED`: a match exists
+   - `BILLED`: a charge exists
+   - `CREDITED`: a charge exists, and credit notes gave all of it back
    - `UNBILLED`: no match, and the BRMS file for that date arrived complete
    - `PENDING`: no match, but that date's BRMS file is missing or held. Without this, one late file would look like a
      full day of leakage.
@@ -173,8 +201,8 @@ Each step is checked against the table above before the next one starts.
 1. `subscribers`, `sim_activations`, `cell_towers`, `tariff_rates` (done)
 2. `network_events`, `recharge_events`, `billing_records` (done). The data has no re-sent files, so their deduplication
    has not been exercised.
-3. `billing_reconciliation` (Q1, done). No BRMS file is missing and no bill is too low in this data, so `PENDING` and
-   under-billing have not been exercised.
+3. `billing_reconciliation` (Q1, done). One planted correction exercises under-billing. No BRMS file is missing,
+   so `PENDING` has not been exercised.
 4. `sim_daily_activity` and `sim_box_labels` (Q2, done). All 5 SIM boxes found, no false alarms. The planted SIM boxes
    are clear-cut, so this proves the logic, not how it would score on real traffic.
 5. `sim_dormancy` (Q3, done). Flags exactly the 15 planted dealers.

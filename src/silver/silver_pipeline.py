@@ -6,7 +6,7 @@
 # expectations then count, instead of failing the whole run.
 from pyspark import pipelines as dp
 from pyspark.sql import Window
-from pyspark.sql.functions import broadcast, col, count, expr, lag, max as max_, regexp_extract, row_number, sum as sum_, to_date, when
+from pyspark.sql.functions import broadcast, col, count, expr, lag, max as max_, regexp_extract, row_number, to_date, when
 
 BRONZE = "kaelo_dev.bronze"
 SILVER = {"quality": "silver"}
@@ -432,18 +432,22 @@ def recharge_events():
 
 
 # ── BRMS: Billing Records ────────────────────────────────────────────────────
-# A bill with no invoice line ID is kept: dropping it would make usage that was
-# billed look like leakage.
+# A line with no invoice line ID or no CDR ID is kept and flagged. Dropping it would
+# hide a billing problem, and usage that was billed could look like leakage.
+NOT_A_CHARGE = "('CREDIT_NOTE', 'TAX')"
+
+
 @dp.materialized_view(
     name="billing_records",
-    comment="One row per invoice line, typed. Joins to network_events on cdr_id.",
+    comment="One row per invoice line, typed: charges, corrections, credit notes and tax. Joins to network_events on cdr_id.",
     table_properties=SILVER,
 )
-@dp.expect_or_drop("has_cdr_id", "cdr_id IS NOT NULL")
+@dp.expect("has_cdr_id", "cdr_id IS NOT NULL OR rating_status <=> 'TAX'")
 @dp.expect("has_invoice_line_id", "invoice_line_id IS NOT NULL")
-@dp.expect("valid_amount", "rated_amount_ngn IS NOT NULL AND rated_amount_ngn >= 0")  # negative may be a credit
+@dp.expect("valid_amount", """rated_amount_ngn IS NOT NULL AND CASE rating_status
+    WHEN 'CREDIT_NOTE' THEN rated_amount_ngn <= 0 WHEN 'ADJUSTED' THEN true ELSE rated_amount_ngn >= 0 END""")
 @dp.expect("valid_date", "billing_date IS NOT NULL")
-@dp.expect("valid_status", "rating_status IS NOT NULL AND rating_status IN ('RATED', 'ADJUSTED')")
+@dp.expect("valid_status", "rating_status IS NOT NULL AND rating_status IN ('RATED', 'ADJUSTED', 'CREDIT_NOTE', 'TAX')")
 def billing_records():
     return latest_per_key(accepted_rows("brms"), "invoice_line_id").select(
         "invoice_line_id",
@@ -463,20 +467,26 @@ def billing_records():
 # many bills, so that join would multiply rows and hide the gaps.
 @dp.materialized_view(
     name="billing_reconciliation",
-    comment="One row per billable event: what it should have cost, what was billed, and whether the bill is missing (Q1).",
+    comment="One row per billable event: what it should have cost, what was billed and credited, and whether the bill is missing (Q1).",
     table_properties=SILVER,
 )
 @dp.expect("has_subscriber", "subscriber_id IS NOT NULL AND segment IS NOT NULL")
 @dp.expect("has_location", "state_code IS NOT NULL AND lga IS NOT NULL")
 @dp.expect("has_price", "expected_amount_ngn IS NOT NULL")  # an unpriced event would make leakage look smaller
-@dp.expect("one_bill_per_event", "invoice_line_count <= 1")
+@dp.expect("one_bill_per_event", "rated_line_count <= 1")  # a correction may add a line, a second charge may not
+@dp.expect("credit_has_charge", "NOT is_credit_without_charge")
 def billing_reconciliation():
     billing = spark.read.table("billing_records")
 
     # One row per CDR, so an event with two invoice lines is not counted twice.
-    bills = billing.groupBy("cdr_id").agg(
-        sum_("rated_amount_ngn").alias("billed_amount_ngn"),
-        count("*").alias("invoice_line_count"),
+    # Credits are kept apart from the charge, so a refund doesn't look like under-billing.
+    # A line of an unknown type counts as a charge: it is flagged, not turned into leakage.
+    is_charge = f"coalesce(rating_status, '') NOT IN {NOT_A_CHARGE}"
+    bills = billing.where("cdr_id IS NOT NULL").groupBy("cdr_id").agg(
+        expr(f"sum(rated_amount_ngn) FILTER (WHERE {is_charge})").alias("billed_amount_ngn"),
+        expr("-sum(rated_amount_ngn) FILTER (WHERE rating_status = 'CREDIT_NOTE')").alias("credited_amount_ngn"),
+        expr(f"count_if({is_charge})").alias("invoice_line_count"),
+        expr("count_if(rating_status = 'RATED')").alias("rated_line_count"),
     )
     # Days whose BRMS file arrived complete. Without this, one late or partial
     # file would look like a whole day of leakage.
@@ -501,8 +511,13 @@ def billing_reconciliation():
                 WHEN 'MIN' THEN duration_seconds * rate_ngn / 60
                 WHEN 'MB' THEN data_volume_kb * rate_ngn / 1024
                 WHEN 'SMS' THEN rate_ngn END, 2) AS DECIMAL(12,2))"""))
+            .withColumn("invoice_line_count", expr("coalesce(invoice_line_count, 0)"))
+            .withColumn("credited_amount_ngn", expr("coalesce(credited_amount_ngn, 0)"))
+            # A credit is only a refund if there was a charge. Without one, nothing was
+            # collected, so the event stays unbilled and is flagged.
             .withColumn("status", expr("""CASE
-                WHEN invoice_line_count IS NOT NULL THEN 'BILLED'
+                WHEN invoice_line_count > 0 AND credited_amount_ngn > 0 AND credited_amount_ngn >= billed_amount_ngn THEN 'CREDITED'
+                WHEN invoice_line_count > 0 THEN 'BILLED'
                 WHEN bill_file_arrived THEN 'UNBILLED'
                 ELSE 'PENDING' END"""))
             .select(
@@ -524,7 +539,10 @@ def billing_reconciliation():
                 "billed_amount_ngn",
                 # Billed minus expected. Negative means under-billed. NULL if there is no bill.
                 expr("billed_amount_ngn - expected_amount_ngn").alias("amount_difference_ngn"),
-                expr("coalesce(invoice_line_count, 0)").alias("invoice_line_count"),
+                "credited_amount_ngn",
+                expr("credited_amount_ngn > 0 AND invoice_line_count = 0").alias("is_credit_without_charge"),
+                "invoice_line_count",
+                expr("coalesce(rated_line_count, 0)").alias("rated_line_count"),
                 "_source_file_name",
             )
     )

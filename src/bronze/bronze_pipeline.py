@@ -20,7 +20,7 @@ BRMS_PATH = "/Volumes/kaelo_dev/bronze/raw_landing/brms/"
     comment="Raw BRMS billing records, ingested via Auto Loader from pipe-delimited flat files.",
     table_properties={"quality": "bronze"}
 )
-@dlt.expect_or_drop("valid_cdr_id", "cdr_id IS NOT NULL")
+@dlt.expect("valid_cdr_id", "cdr_id IS NOT NULL")  # kept + flagged: tax lines and some credit notes have none, and a dropped line makes the file count wrong
 @dlt.expect("valid_amount", "rated_amount_ngn >= 0")  # kept + flagged: negative amounts may be legitimate adjustments/credits, not corrupt records
 def brms_billing_raw():
     df = (

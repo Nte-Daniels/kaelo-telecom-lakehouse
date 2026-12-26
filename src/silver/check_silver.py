@@ -39,6 +39,7 @@ def latest_crm(table):
 
 
 NOS, RVMS, BRMS = latest("network_events_raw"), latest("recharge_events_raw"), latest("brms_billing_raw")
+IS_CHARGE = "coalesce(rating_status, '') NOT IN ('CREDIT_NOTE', 'TAX')"
 CRM_SUBSCRIBERS, CRM_ACTIVATIONS = latest_crm("crm_subscribers_raw"), latest_crm("crm_activations_raw")
 SNAPSHOT_DATE = "to_date(regexp_extract(_source_file_name, '([0-9]{8})', 1), 'yyyyMMdd')"
 
@@ -119,19 +120,20 @@ CHECKS = [
     ("recharge_events: subscriber, location, time or amount missing or wrong",
      f"""SELECT count(*) FROM {S}.recharge_events WHERE NOT coalesce(subscriber_id IS NOT NULL AND lga IS NOT NULL
          AND source_state_code = state_code AND event_date = to_date(event_ts) AND amount_ngn >= 0, false)""", ["0"]),
-    ("billing_records: one row for every invoice line and CDR in Bronze",
-     f"""SELECT count(*), count(DISTINCT invoice_line_id), count(DISTINCT cdr_id),
+    ("billing_records: one row for every invoice line in Bronze",
+     f"""SELECT count(*), count(DISTINCT invoice_line_id),
          (SELECT count(DISTINCT invoice_line_id) FROM {B}.brms_billing_raw) FROM {S}.billing_records""", EQUAL),
     ("billing_records: amounts and dates unchanged from Bronze",
      f"""SELECT count(*), (SELECT count(*) FROM {S}.billing_records) FROM {S}.billing_records b JOIN {BRMS} r USING (invoice_line_id)
-         WHERE b.rated_amount_ngn = cast(r.rated_amount_ngn AS DECIMAL(12,2)) AND b.rated_amount_ngn >= 0
+         WHERE b.rated_amount_ngn = cast(r.rated_amount_ngn AS DECIMAL(12,2)) AND b.rating_status <=> r.rating_status
+         AND (b.rated_amount_ngn >= 0 OR b.rating_status IN ('CREDIT_NOTE', 'ADJUSTED'))
          AND string(b.billing_date) = r.billing_date""", EQUAL),
-    ("billing_records: every bill belongs to a billable event of the same subscriber and service",
-     f"""SELECT count(*), (SELECT count(*) FROM {S}.billing_records) FROM {S}.billing_records b
+    ("billing_records: every line with a CDR belongs to a billable event of the same subscriber and service",
+     f"""SELECT count(*), (SELECT count(cdr_id) FROM {S}.billing_records) FROM {S}.billing_records b
          JOIN {S}.network_events e USING (cdr_id)
          WHERE e.is_billable AND e.msisdn_hash = b.msisdn_hash AND e.event_type = b.service_type""", EQUAL),
-    ("Q1: every billable event appears once, as billed, unbilled or pending",
-     f"""SELECT count(*), count(DISTINCT session_id), count_if(status IN ('BILLED', 'UNBILLED', 'PENDING')),
+    ("Q1: every billable event appears once, as billed, credited, unbilled or pending",
+     f"""SELECT count(*), count(DISTINCT session_id), count_if(status IN ('BILLED', 'CREDITED', 'UNBILLED', 'PENDING')),
          (SELECT count(DISTINCT session_id) FROM {B}.network_events_raw WHERE call_direction = 'MO')
          FROM {S}.billing_reconciliation""", EQUAL),
     ("Q1: every event is priced on the plan and segment its subscriber had that day",
@@ -140,17 +142,22 @@ CHECKS = [
          AND q.tariff_plan_id = h.plan AND q.segment = h.segment""", EQUAL),
     ("Q1: the same unbilled events are found straight from Bronze, without Silver",
      f"""SELECT count(*), count(r.session_id), count(q.session_id) FROM (SELECT session_id FROM {NOS} e
-         LEFT ANTI JOIN {BRMS} b ON e.cdr_id = b.cdr_id WHERE e.call_direction = 'MO') r
+         LEFT ANTI JOIN (SELECT cdr_id FROM {BRMS} WHERE {IS_CHARGE}) b ON e.cdr_id = b.cdr_id WHERE e.call_direction = 'MO') r
          FULL JOIN (SELECT session_id FROM {S}.billing_reconciliation WHERE status = 'UNBILLED') q
          ON r.session_id = q.session_id""", EQUAL),
     ("Q1: missing subscriber, location or price, or more than one bill",
      f"""SELECT count(*) FROM {S}.billing_reconciliation WHERE NOT coalesce(segment IS NOT NULL AND lga IS NOT NULL
-         AND expected_amount_ngn >= 0 AND invoice_line_count <= 1, false)""", ["0"]),
-    ("Q1: billed amounts more than 1 kobo from the expected price",
-     f"SELECT count_if(abs(amount_difference_ngn) > 0.01) FROM {S}.billing_reconciliation", ["0"]),
-    ("Q1: billed total equals the BRMS files",
-     f"""SELECT (SELECT sum(billed_amount_ngn) FROM {S}.billing_reconciliation)
-         = (SELECT sum(cast(rated_amount_ngn AS DECIMAL(12,2))) FROM {BRMS})""", ["true"]),
+         AND expected_amount_ngn >= 0 AND rated_line_count <= 1, false)""", ["0"]),
+    ("Q1: billed amounts more than 1 kobo from the expected price, without a correction line to explain it",
+     f"SELECT count_if(abs(amount_difference_ngn) > 0.01 AND invoice_line_count = 1) FROM {S}.billing_reconciliation", ["0"]),
+    ("Q1: billed and credited totals equal the BRMS files, for lines with a CDR",
+     f"""SELECT sum(billed_amount_ngn) = (SELECT sum(cast(rated_amount_ngn AS DECIMAL(12,2))) FROM {BRMS}
+             WHERE cdr_id IS NOT NULL AND {IS_CHARGE}),
+         sum(credited_amount_ngn) = (SELECT coalesce(-sum(cast(rated_amount_ngn AS DECIMAL(12,2))), 0) FROM {BRMS}
+             WHERE cdr_id IS NOT NULL AND rating_status = 'CREDIT_NOTE') FROM {S}.billing_reconciliation""", ["true", "true"]),
+    ("Q1: events called credited whose credit doesn't cover a real charge",
+     f"""SELECT count(*) FROM {S}.billing_reconciliation WHERE status = 'CREDITED'
+         AND NOT coalesce(invoice_line_count > 0 AND credited_amount_ngn >= billed_amount_ngn, false)""", ["0"]),
     ("Q2: one row per SIM and day, holding every voice call in Bronze",
      f"""SELECT count(*) = count(DISTINCT msisdn_hash, event_date),
          sum(call_count) = (SELECT count(*) FROM {NOS} WHERE event_type = 'VOICE_CALL')
@@ -234,6 +241,17 @@ BASELINE = [
          count_if(subscriber_id = 'SUB000177' AND incoming_in_window = 0 AND top_ups_in_window = 1), count(*)
          FROM {S}.sim_dormancy WHERE is_judgeable AND is_dormant AND incoming_in_window + top_ups_in_window > 0""",
      ["1", "1", "2"]),
+    ("Q1 a full credit, a part credit, a correction, and a credit for a call never billed (add_billing_corrections.py)",
+     f"""SELECT count_if(cdr_id = 'CDR0001F61E69D9' AND status = 'CREDITED' AND billed_amount_ngn <=> 12.80 AND credited_amount_ngn = 12.80 AND is_credit_without_charge = false),
+         count_if(cdr_id = 'CDR003982E34677' AND status = 'BILLED' AND billed_amount_ngn <=> 269.70 AND credited_amount_ngn = 100.00 AND is_credit_without_charge = false),
+         count_if(cdr_id = 'CDR002F8B4EB2FD' AND status = 'BILLED' AND billed_amount_ngn <=> 32.50 AND credited_amount_ngn = 0 AND is_credit_without_charge = false AND amount_difference_ngn = -5.00),
+         count_if(cdr_id = 'CDR00D233511B9F' AND status = 'UNBILLED' AND billed_amount_ngn <=> NULL AND credited_amount_ngn = 6.20 AND is_credit_without_charge = true)
+         FROM {S}.billing_reconciliation""", ["1", "1", "1", "1"]),
+    ("a credit note and a tax line without a CDR are kept, and don't hold the file of 12 February",
+     f"""SELECT count_if(rating_status = 'CREDIT_NOTE' AND rated_amount_ngn = -50), count_if(rating_status = 'TAX'
+         AND rated_amount_ngn = 150), (SELECT count(*) FROM {S}.landing_audit WHERE source = 'brms'
+         AND period_date = DATE'2026-02-12' AND status = 'ACCEPTED' AND expected_count = actual_count)
+         FROM {S}.billing_records WHERE cdr_id IS NULL AND billing_date = DATE'2026-02-12'""", ["1", "1", "1"]),
     ("dealer versions up to 11 February, and those closed that day",
      f"""SELECT count(*), count_if(valid_to = DATE'2026-02-11') FROM {S}.dealers WHERE valid_from <= DATE'2026-02-11'""",
      ["154", "4"]),

@@ -98,6 +98,6 @@ These replace what is written above once approved.
 | Flagged SIMs by State (6), regional dealer risk (6) | columns exist | no change |
 | Exposure is the commission on **dormant SIMs** (5.3) | flagged dealers only, ₦49,853 | headline ₦56,121 for all dormant SIMs, with ₦49,853 of it at flagged dealers |
 | Rates of ₦50 and ₦8 per **minute** (5.2) | ₦42 a call | ₦42 a minute: ₦2,016,410.20 instead of ₦2,200,002. Done in Silver (E7) |
-| A credited event is not leakage (4.4) | not covered | needs a CREDITED status in Silver first (E5) |
+| A credited event is not leakage (4.4) | not covered | Silver now has a CREDITED status (E5). Show credited amounts apart from leakage |
 
 Decision 3 above was wrong: the brief defines exposure as all dormant SIMs. Decisions 1 and 2 agree with the brief.
