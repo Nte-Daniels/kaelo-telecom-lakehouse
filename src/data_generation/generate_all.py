@@ -472,17 +472,18 @@ def choose_special_sims(subscribers: list) -> dict:
     return {"sim_boxes": pick("PREPAID", SIM_BOX_COUNT), "heavy_users": pick("ENTERPRISE", HEAVY_USER_COUNT)}
 
 
-def generate_network_events(subscribers: list, truth: dict) -> pd.DataFrame:
+def generate_network_events(subscribers: list, truth: dict, only_day: Optional[date] = None) -> pd.DataFrame:
+    """The whole backfill, or one later day with its own seed (see simulate_day.py)."""
     log.info("Generating network events...")
-    rng = stage_rng("network_events")
+    rng = stage_rng(f"network_events-{only_day}" if only_day else "network_events")
     pool = SubscriberPool(subscribers, truth["dormant"])
     pool.install_sim_boxes(truth["sim_boxes"])
     sim_boxes = set(truth["sim_boxes"])
     special   = sim_boxes | set(truth["heavy_users"])
     records = []
 
-    current_date = START_DATE
-    while current_date <= END_DATE:
+    current_date, last_date = (only_day, only_day) if only_day else (START_DATE, END_DATE)
+    while current_date <= last_date:
         usable   = pool.on(current_date)
         ordinary = [m for m in usable if m not in special]
 
@@ -520,13 +521,13 @@ def generate_network_events(subscribers: list, truth: dict) -> pd.DataFrame:
 
 
 # ── 5. Generate Recharge Events (RVMS → Neon) ────────────────────────────────
-def generate_recharge_events(subscribers: list, truth: dict) -> pd.DataFrame:
+def generate_recharge_events(subscribers: list, truth: dict, only_day: Optional[date] = None) -> pd.DataFrame:
     log.info("Generating recharge events...")
-    rng = stage_rng("recharge_events")
+    rng = stage_rng(f"recharge_events-{only_day}" if only_day else "recharge_events")
     pool = SubscriberPool(subscribers, truth["dormant"])
     records = []
-    current_date = START_DATE
-    while current_date <= END_DATE:
+    current_date, last_date = (only_day, only_day) if only_day else (START_DATE, END_DATE)
+    while current_date <= last_date:
         usable = pool.on(current_date)
         for _ in range(RECHARGE_PER_DAY):
             msisdn      = rng.choice(usable)
@@ -562,9 +563,10 @@ def generate_recharge_events(subscribers: list, truth: dict) -> pd.DataFrame:
 
 
 # ── 6. Generate Billing Records (BRMS → flat file) ───────────────────────────
-def generate_billing_records(network_events: pd.DataFrame, subscribers: list) -> pd.DataFrame:
+def generate_billing_records(network_events: pd.DataFrame, subscribers: list,
+                             only_day: Optional[date] = None) -> pd.DataFrame:
     log.info("Generating billing records...")
-    rng = stage_rng("billing_records")
+    rng = stage_rng(f"billing_records-{only_day}" if only_day else "billing_records")
     plans = {sha256(s["MSISDN__c"]): s["Tariff_Plan_ID__c"] for s in current_subscribers(subscribers)}
     # Only MO events are billable. A leaked event is a billable one with no record here.
     billable = network_events[network_events["call_direction"] == "MO"]
