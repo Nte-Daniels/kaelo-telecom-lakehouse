@@ -8,7 +8,10 @@ from pyspark import pipelines as dp
 from pyspark.sql import Window
 from pyspark.sql.functions import broadcast, col, expr, row_number
 
-SILVER = "kaelo_dev.silver"
+# dev or prod. Set on the pipeline as kaelo.catalog. No default on purpose: a
+# pipeline without the setting must fail, not quietly read the other environment.
+CATALOG = spark.conf.get("kaelo.catalog")
+SILVER = f"{CATALOG}.silver"
 GOLD = {"quality": "gold"}
 
 ROLLING_DAYS = 30

@@ -11,9 +11,9 @@ import os
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "silver"))
-from check_silver import EQUAL, S, run_checks  # noqa: E402
+from check_silver import CATALOG, EQUAL, S, run_checks  # noqa: E402
 
-G = "kaelo_dev.gold"
+G = f"{CATALOG}.gold"
 KEYS = {
     "unbilled_usage": "event_date, segment, state_code, lga, event_type",
     "unbilled_segments": "segment, tariff_plan_id, state_code",
@@ -32,7 +32,7 @@ CHECKS = [
     for table, key in KEYS.items()
 ] + [
     ("privacy: columns named like a phone number, hash or name",
-     """SELECT count(*) FROM kaelo_dev.information_schema.columns WHERE table_schema = 'gold'
+     f"""SELECT count(*) FROM {CATALOG}.information_schema.columns WHERE table_schema = 'gold'
         AND (column_name RLIKE 'msisdn|hash|phone|imei|label' OR column_name RLIKE '(dealer|subscriber|customer|first|last)_name')""", ["0"]),
     ("privacy: phone numbers or hashes in any value",
      "SELECT sum(n) FROM (" + " UNION ALL ".join(f"""SELECT count(*) AS n FROM {G}.{table} t WHERE to_json(struct(t.*))

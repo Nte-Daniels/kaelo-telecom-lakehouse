@@ -1,0 +1,84 @@
+# Daily run, alerts and deployment
+
+Status: approved on 26 December 2026. Step 1 is done.
+
+The brief asks for a run between 02:00 and 06:00 Lagos time, an immediate alert on failure, and Databricks Asset Bundles with
+GitHub Actions. Today every step is started by hand from a laptop.
+
+## The night
+
+| Lagos time | Where | What |
+|---|---|---|
+| 02:20 | GitHub Actions | make the day's data (this project only), run the four exports, start the Databricks job |
+| after that | Databricks job `kaelo_daily` | Bronze, Silver, Silver checks, Gold, Gold checks |
+| 05:00 | Databricks job `kaelo_readiness` | is yesterday in Gold, and is any file held? |
+| 06:00 | | figures due |
+
+By hand, the exports and three layers take about 5 minutes, so there is time to fix a problem and run again before 06:00.
+
+- **02:20, not 02:00:** GitHub delays or drops jobs that start on the hour, and another job in this workspace runs at 02:00.
+- **If Silver's checks fail, Gold isn't updated.** Yesterday's figures stay, which is safer than wrong ones.
+- **A held file doesn't stop the run.** Silver is built to cope with it, so it raises an alert instead.
+- **Running twice is safe.** Exports skip what hasn't changed, and the 3 days before are always rechecked.
+
+## Where the exports run
+**GitHub Actions. Recommended.**
+
+| Option | For | Against |
+|---|---|---|
+| Laptop | works today | must be on at 02:00 |
+| Databricks job | one place for everything; a test on 26 December reached Neon and Salesforce | the phone number key would sit beside the hashes it protects |
+| **GitHub Actions** | the key stays outside Databricks; the brief already names it | the start can be late, so the 05:00 check is independent of it |
+
+The exports would use about 4 minutes a night, against roughly 2,000 free minutes a month for a private repo.
+
+## Alerts
+
+| Problem | Who notices | Alert |
+|---|---|---|
+| an export fails | GitHub Actions | email from GitHub |
+| a layer or a check fails | `kaelo_daily` | email from Databricks |
+| GitHub never started, or anything else left Gold out of date | `kaelo_readiness` | email from Databricks |
+| a file is held | `kaelo_readiness` | email from Databricks |
+
+Each one is tested by breaking something on purpose. The email address is a setting, not written in the repo.
+
+## Setup in code
+- `databricks.yml` describes the three pipelines and two jobs, with two targets: `dev` (`kaelo_dev`) and `prod` (`kaelo_prod`).
+- The catalog name is a setting: `kaelo.catalog` on each pipeline, `KAELO_CATALOG` for the scripts. A pipeline without it fails,
+  so production can't read dev by accident.
+- The existing dev pipelines are linked to the bundle, not recreated, so their tables and history stay.
+- `kaelo_prod` is empty. It gets the same 44 days through the normal exports, then runs nightly. Dev runs only when asked.
+- **On every push:** unit tests, generator checks and bundle validation. **To production:** only by a button in GitHub.
+
+## A day of data for every night
+The data ends on 13 February 2026, so a real nightly run would find nothing and fail. A setting, `KAELO_DAYS_BEHIND`, makes the
+exports treat the data as if it were running that many days late. With 315, the run of 27 December 2026 processes
+14 February, and each night the next day. A real company would leave it at 0.
+
+- `simulate_day.py` makes that day's data first. It is a separate step, so it can be removed without touching the pipeline.
+- BRMS files live on the laptop, so GitHub can't see them. They move to a Volume that plays the part of the billing drop folder.
+- Neon grows by about 5MB a day and has 297MB left: about 59 nights. The simulator stops with an error at 450MB, before the limit.
+
+## Secrets (entered by Daniel, never in chat or the repo)
+- GitHub: the Neon login, the Salesforce key, `MSISDN_HASH_KEY`, and a Databricks access token.
+- Databricks: none. The token expires, so its date goes on the calendar; an expired token shows up as a missed run at 05:00.
+
+## Build order
+1. Catalog as a setting, with dev unchanged and every check still passing (done)
+2. `databricks.yml` for dev, linked to the existing pipelines; checks that run inside Databricks
+3. The BRMS drop folder and `KAELO_DAYS_BEHIND`
+4. `kaelo_readiness` and the alerts, each tested by a failure
+5. Tests on every push
+6. Production: create, load 44 days, compare every table with dev
+7. The nightly schedule, watched for three nights before it is called done
+
+## Limits
+- Free Edition has no uptime guarantee, one active pipeline per type, and a daily compute quota shared with the other projects
+  in this workspace. If the quota runs out, compute stops for the rest of the day, and with it the 05:00 check.
+- The connection test only opened connections. It didn't log in.
+
+## Decisions (all taken as recommended)
+1. **Exports run in GitHub Actions**, so the phone number key stays out of Databricks. Recommended.
+2. **A real production copy in `kaelo_prod`** runs nightly, and dev is for changes. Recommended.
+3. **The data runs 315 days behind**, one new day each night. Recommended.

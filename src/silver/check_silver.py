@@ -3,7 +3,8 @@ Checks the Silver tables in Databricks against docs/SILVER_DESIGN.md.
 
   python src/silver/check_silver.py
 
-Read-only. Needs the Databricks CLI to be logged in. Prints PASS or FAIL with
+Read-only. Checks kaelo_dev unless KAELO_CATALOG names another catalog. Needs
+the Databricks CLI to be logged in. Prints PASS or FAIL with
 the measured value and exits 1 on any failure.
 
 CHECKS work on any day: they compare Silver with what Bronze says, worked out
@@ -12,12 +13,14 @@ the generated data up to 10 February 2026. That period is closed, so these only
 move if a correction arrives or something breaks.
 """
 import json
+import os
 import subprocess
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-B, S = "kaelo_dev.bronze", "kaelo_dev.silver"
+CATALOG = os.getenv("KAELO_CATALOG", "kaelo_dev")
+B, S = f"{CATALOG}.bronze", f"{CATALOG}.silver"
 
 EQUAL = "all equal, above zero"
 TABLES = [f"{B}.{t}" for t in ("landing_manifests_raw", "brms_billing_raw", "crm_dealers_raw", "crm_subscribers_raw",
@@ -108,7 +111,7 @@ CHECKS = [
          AND (event_type <> 'VOICE_CALL' OR duration_seconds >= 0)
          AND (event_type <> 'DATA_SESSION' OR data_volume_kb >= 0), false)""", ["0"]),
     ("network_events: the SIM box answer is not in it",
-     """SELECT count(*) FROM kaelo_dev.information_schema.columns
+     f"""SELECT count(*) FROM {CATALOG}.information_schema.columns
         WHERE table_schema = 'silver' AND table_name = 'network_events' AND column_name LIKE '%sim_box%'""", ["0"]),
     ("recharge_events: one row for every recharge in Bronze",
      f"""SELECT count(*), count(DISTINCT event_id), (SELECT count(DISTINCT event_id) FROM {B}.recharge_events_raw)

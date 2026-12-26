@@ -8,7 +8,10 @@ from pyspark import pipelines as dp
 from pyspark.sql import Window
 from pyspark.sql.functions import broadcast, col, count, expr, lag, max as max_, regexp_extract, row_number, to_date, when
 
-BRONZE = "kaelo_dev.bronze"
+# dev or prod. Set on the pipeline as kaelo.catalog. No default on purpose: a
+# pipeline without the setting must fail, not quietly read the other environment.
+CATALOG = spark.conf.get("kaelo.catalog")
+BRONZE = f"{CATALOG}.bronze"
 SILVER = {"quality": "silver"}
 # Source times are Lagos clock times with no zone. TIMESTAMP_NTZ stores them as
 # they are, so no session setting can shift them. Delta needs it switched on.

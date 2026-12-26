@@ -12,8 +12,14 @@ def add_source_metadata(df):
     )
 
 
+# dev or prod. Set on the pipeline as kaelo.catalog. No default on purpose: a
+# pipeline without the setting must fail, not quietly read the other environment.
+CATALOG = spark.conf.get("kaelo.catalog")
+LANDING = f"/Volumes/{CATALOG}/bronze/raw_landing"
+
+
 # ── BRMS: Billing Records ────────────────────────────────────────────────
-BRMS_PATH = "/Volumes/kaelo_dev/bronze/raw_landing/brms/"
+BRMS_PATH = f"{LANDING}/brms/"
 
 @dlt.table(
     name="brms_billing_raw",
@@ -29,7 +35,7 @@ def brms_billing_raw():
             .option("cloudFiles.format", "csv")
             .option("header", "true")
             .option("delimiter", "|")
-            .option("cloudFiles.schemaLocation", "/Volumes/kaelo_dev/bronze/raw_landing/_schemas/brms/")
+            .option("cloudFiles.schemaLocation", f"{LANDING}/_schemas/brms/")
             .load(BRMS_PATH)
     )
     return add_source_metadata(df)
@@ -47,7 +53,7 @@ def brms_billing_raw():
 # deduplicate here. Silver is responsible for determining current state
 # (or building proper SCD2 history, as required for dealer records per
 # the brief) using _source_file / extract date as the snapshot marker.
-CRM_DEALERS_PATH = "/Volumes/kaelo_dev/bronze/raw_landing/crm/dealers/"
+CRM_DEALERS_PATH = f"{LANDING}/crm/dealers/"
 
 @dlt.table(
     name="crm_dealers_raw",
@@ -60,7 +66,7 @@ def crm_dealers_raw():
         spark.readStream
             .format("cloudFiles")
             .option("cloudFiles.format", "json")
-            .option("cloudFiles.schemaLocation", "/Volumes/kaelo_dev/bronze/raw_landing/_schemas/crm_dealers/")
+            .option("cloudFiles.schemaLocation", f"{LANDING}/_schemas/crm_dealers/")
             .load(CRM_DEALERS_PATH)
     )
     return add_source_metadata(df)
@@ -69,7 +75,7 @@ def crm_dealers_raw():
 # ── CRM: Subscribers ──────────────────────────────────────────────────────
 # The export replaces the phone number by a keyed hash (src/ingestion/privacy.py),
 # so the raw number is not in the landed file, this table or its history.
-CRM_SUBSCRIBERS_PATH = "/Volumes/kaelo_dev/bronze/raw_landing/crm/subscribers/"
+CRM_SUBSCRIBERS_PATH = f"{LANDING}/crm/subscribers/"
 
 @dlt.table(
     name="crm_subscribers_raw",
@@ -83,14 +89,14 @@ def crm_subscribers_raw():
         spark.readStream
             .format("cloudFiles")
             .option("cloudFiles.format", "json")
-            .option("cloudFiles.schemaLocation", "/Volumes/kaelo_dev/bronze/raw_landing/_schemas/crm_subscribers/")
+            .option("cloudFiles.schemaLocation", f"{LANDING}/_schemas/crm_subscribers/")
             .load(CRM_SUBSCRIBERS_PATH)
     )
     return add_source_metadata(df)
 
 
 # ── CRM: SIM Activations ──────────────────────────────────────────────────
-CRM_ACTIVATIONS_PATH = "/Volumes/kaelo_dev/bronze/raw_landing/crm/activations/"
+CRM_ACTIVATIONS_PATH = f"{LANDING}/crm/activations/"
 
 @dlt.table(
     name="crm_activations_raw",
@@ -103,7 +109,7 @@ def crm_activations_raw():
         spark.readStream
             .format("cloudFiles")
             .option("cloudFiles.format", "json")
-            .option("cloudFiles.schemaLocation", "/Volumes/kaelo_dev/bronze/raw_landing/_schemas/crm_activations/")
+            .option("cloudFiles.schemaLocation", f"{LANDING}/_schemas/crm_activations/")
             .load(CRM_ACTIVATIONS_PATH)
     )
     return add_source_metadata(df)
@@ -116,7 +122,7 @@ def crm_activations_raw():
 # dataset only spans Jan-Feb 2026 (post-2024), so the Silver-layer
 # classification logic will not actually encounter a legacy-format record
 # in this project; documented as an untested path in the Constraints Log.
-NOS_PATH = "/Volumes/kaelo_dev/bronze/raw_landing/nos/"
+NOS_PATH = f"{LANDING}/nos/"
 
 @dlt.table(
     name="network_events_raw",
@@ -132,14 +138,14 @@ def network_events_raw():
         spark.readStream
             .format("cloudFiles")
             .option("cloudFiles.format", "json")
-            .option("cloudFiles.schemaLocation", "/Volumes/kaelo_dev/bronze/raw_landing/_schemas/nos/")
+            .option("cloudFiles.schemaLocation", f"{LANDING}/_schemas/nos/")
             .load(NOS_PATH)
     )
     return add_source_metadata(df)
 
 
 # ── RVMS: Recharge Events ─────────────────────────────────────────────────
-RVMS_PATH = "/Volumes/kaelo_dev/bronze/raw_landing/rvms/"
+RVMS_PATH = f"{LANDING}/rvms/"
 
 @dlt.table(
     name="recharge_events_raw",
@@ -153,7 +159,7 @@ def recharge_events_raw():
         spark.readStream
             .format("cloudFiles")
             .option("cloudFiles.format", "json")
-            .option("cloudFiles.schemaLocation", "/Volumes/kaelo_dev/bronze/raw_landing/_schemas/rvms/")
+            .option("cloudFiles.schemaLocation", f"{LANDING}/_schemas/rvms/")
             .load(RVMS_PATH)
     )
     return add_source_metadata(df)
@@ -164,7 +170,7 @@ def recharge_events_raw():
 # via lit() rather than relying on _metadata being available on a batch
 # spark.read — this avoids depending on runtime-specific behavior that
 # hasn't been independently verified.
-TOWER_PATH = "/Volumes/kaelo_dev/bronze/raw_landing/reference/tower_reference.csv"
+TOWER_PATH = f"{LANDING}/reference/tower_reference.csv"
 
 @dlt.table(
     name="tower_reference_raw",
@@ -187,7 +193,7 @@ def tower_reference_raw():
 # ── Tariff Reference (static dimension, same pattern as towers) ──────────
 # Prices unbilled usage in Q1. A missing plan or rate is flagged, not dropped:
 # dropping it would silently price that usage at nothing.
-TARIFF_PATH = "/Volumes/kaelo_dev/bronze/raw_landing/reference/tariff_reference.csv"
+TARIFF_PATH = f"{LANDING}/reference/tariff_reference.csv"
 
 @dlt.table(
     name="tariff_reference_raw",
@@ -213,7 +219,7 @@ def tariff_reference_raw():
 # Each export sends a manifest after its data files, listing every file and its
 # record count. Silver compares these with what actually arrived. The schema is
 # fixed because approvals are rare, and their columns must exist before the first.
-MANIFEST_PATH = "/Volumes/kaelo_dev/bronze/raw_landing/manifests/"
+MANIFEST_PATH = f"{LANDING}/manifests/"
 MANIFEST_SCHEMA = """
     record_type STRING, source STRING, extract_name STRING, file_name STRING, period_date DATE, period_hour INT,
     record_count BIGINT, content_sha256 STRING, exported_at TIMESTAMP, approved_by STRING, approval_reason STRING
