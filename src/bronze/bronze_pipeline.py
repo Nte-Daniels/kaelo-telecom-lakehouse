@@ -67,6 +67,8 @@ def crm_dealers_raw():
 
 
 # ── CRM: Subscribers ──────────────────────────────────────────────────────
+# The export replaces the phone number by a keyed hash (src/ingestion/privacy.py),
+# so the raw number is not in the landed file, this table or its history.
 CRM_SUBSCRIBERS_PATH = "/Volumes/kaelo_dev/bronze/raw_landing/crm/subscribers/"
 
 @dlt.table(
@@ -75,7 +77,7 @@ CRM_SUBSCRIBERS_PATH = "/Volumes/kaelo_dev/bronze/raw_landing/crm/subscribers/"
     table_properties={"quality": "bronze"}
 )
 @dlt.expect_or_drop("valid_subscriber_id", "Id IS NOT NULL")
-@dlt.expect_or_drop("valid_msisdn", "MSISDN__c IS NOT NULL")
+@dlt.expect_or_drop("valid_msisdn", "msisdn_hash IS NOT NULL")
 def crm_subscribers_raw():
     df = (
         spark.readStream

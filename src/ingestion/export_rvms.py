@@ -4,7 +4,7 @@ Exports RVMS recharge events from Neon to daily files.
 The brief describes a CDC feed. This sends whole days instead, and sends a day
 again when any top-up in it changed after its last delivery, however old it is.
 RVMS stamps updated_at itself (see generate_all.py), and marks a reversed top-up
-as DELETE. A row physically removed from RVMS would not be noticed.
+as DELETE. voucher_pin_hash is left out, because nothing uses it. A row physically removed from RVMS would not be noticed.
 
   python src/ingestion/export_rvms.py                     yesterday, plus every older day that changed
   python src/ingestion/export_rvms.py --date 2026-02-10   one day
@@ -15,7 +15,7 @@ from landing import Extract, days_changed_since_delivery, run
 from neon import fetch, fetch_day
 
 SQL = """
-    SELECT event_id, op_type, msisdn_hash, event_type, voucher_pin_hash,
+    SELECT event_id, op_type, msisdn_hash, event_type,
            redemption_cell_id, amount_ngn, bundle_type, event_date,
            event_ts, state_code
     FROM ncon_rvms.recharge_events

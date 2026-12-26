@@ -7,6 +7,7 @@ Generates and loads data for all four source systems:
 """
 
 import os
+import sys
 import json
 import csv
 import hashlib
@@ -25,6 +26,9 @@ import requests
 import time
 import psycopg2
 from psycopg2.extras import execute_batch
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "ingestion"))
+from privacy import hash_msisdn
 
 # ── Setup ────────────────────────────────────────────────────────────────────
 load_dotenv()
@@ -259,7 +263,7 @@ class SubscriberPool:
             key=lambda s: (s["Activation_Date__c"], s["Name"]),
         )
         self.activation_dates = [s["Activation_Date__c"] for s in self.active]
-        self.hashes = {s["MSISDN__c"]: sha256(s["MSISDN__c"]) for s in self.active}
+        self.hashes = {s["MSISDN__c"]: hash_msisdn(s["MSISDN__c"]) for s in self.active}
 
         towers = tower_reference_rows()
         self.cell_state = {t["cell_id"]: t["state_code"] for t in towers}
@@ -307,7 +311,7 @@ class SubscriberPool:
         other = random_msisdn(rng)
         while other in self.crm_msisdns:
             other = random_msisdn(rng)
-        return sha256(other)
+        return hash_msisdn(other)
 
 
 # ── 1. Generate Subscribers ───────────────────────────────────────────────────
@@ -567,7 +571,7 @@ def generate_billing_records(network_events: pd.DataFrame, subscribers: list,
                              only_day: Optional[date] = None) -> pd.DataFrame:
     log.info("Generating billing records...")
     rng = stage_rng(f"billing_records-{only_day}" if only_day else "billing_records")
-    plans = {sha256(s["MSISDN__c"]): s["Tariff_Plan_ID__c"] for s in current_subscribers(subscribers)}
+    plans = {hash_msisdn(s["MSISDN__c"]): s["Tariff_Plan_ID__c"] for s in current_subscribers(subscribers)}
     # Only MO events are billable. A leaked event is a billable one with no record here.
     billable = network_events[network_events["call_direction"] == "MO"]
     billed = billable[[rng.random() >= UNBILLED_RATE for _ in range(len(billable))]]

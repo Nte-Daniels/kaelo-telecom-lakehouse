@@ -50,7 +50,7 @@ class Data:
         self.brms = built["billing_records"]
         self.truth = built.get("ground_truth", {})
 
-        self.subs["msisdn_hash"] = self.subs["MSISDN__c"].map(g.sha256)
+        self.subs["msisdn_hash"] = self.subs["MSISDN__c"].map(g.hash_msisdn)
         self.subs["activated"] = pd.to_datetime(self.subs["Activation_Date__c"])
         # One row per MSISDN. For duplicates, the latest activation date wins.
         self.current = (self.subs.sort_values(["activated", "Name"])
@@ -187,7 +187,7 @@ def true_sim_boxes(d):
 
 
 def true_heavy_users(d):
-    return {g.sha256(m) for m in d.truth["heavy_users"]}
+    return {g.hash_msisdn(m) for m in d.truth["heavy_users"]}
 
 
 @check("B5/B6", "Volume alone (>200 calls) also flags the heavy users")
@@ -257,7 +257,7 @@ def _(d):
 
 @check("B7", "Dormant SIMs are ACTIVE in CRM but have no trace of usage")
 def _(d):
-    dormant = {g.sha256(m) for m in d.truth["dormant"]}
+    dormant = {g.hash_msisdn(m) for m in d.truth["dormant"]}
     seen = pd.concat([d.nos["msisdn_hash"], d.nos["destination_msisdn_hash"],
                       d.rvms["msisdn_hash"], d.brms["msisdn_hash"]])
     traces = seen.isin(dormant).sum()

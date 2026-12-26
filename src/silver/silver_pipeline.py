@@ -6,7 +6,7 @@
 # expectations then count, instead of failing the whole run.
 from pyspark import pipelines as dp
 from pyspark.sql import Window
-from pyspark.sql.functions import broadcast, col, count, expr, lag, max as max_, regexp_extract, row_number, sha2, sum as sum_, to_date, when
+from pyspark.sql.functions import broadcast, col, count, expr, lag, max as max_, regexp_extract, row_number, sum as sum_, to_date, when
 
 BRONZE = "kaelo_dev.bronze"
 SILVER = {"quality": "silver"}
@@ -207,9 +207,9 @@ def one_record_per_number(snapshots):
     """Resolve CRM duplicates within each snapshot: the latest activation wins.
 
     Usage joins on msisdn_hash, so a second row for the same number would count
-    its usage twice. The raw number stops here.
+    its usage twice. CRM, NOS, RVMS and BRMS all send the same keyed hash.
     """
-    same_number = Window.partitionBy("snapshot_date", "MSISDN__c")
+    same_number = Window.partitionBy("snapshot_date", "msisdn_hash")
     newest_first = same_number.orderBy(col("activation_date").desc_nulls_last(), col("Name").desc())
     return (
         snapshots
@@ -219,7 +219,7 @@ def one_record_per_number(snapshots):
             .where("_rank = 1")
             .select(
                 col("Name").alias("subscriber_id"),
-                sha2(col("MSISDN__c"), 256).alias("msisdn_hash"),  # same hash as NOS and RVMS
+                "msisdn_hash",
                 col("Subscriber_Segment__c").alias("segment"),
                 col("Tariff_Plan_ID__c").alias("tariff_plan_id"),
                 col("Home_State_Code__c").alias("home_state_code"),

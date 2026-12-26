@@ -14,7 +14,7 @@ questions at the most detailed level. Gold only adds up and presents Silver resu
 
 | Table | One row per | Built from | Main rules |
 |---|---|---|---|
-| `subscribers` | MSISDN | crm_subscribers_raw | latest snapshot, duplicates resolved, MSISDN hashed |
+| `subscribers` | MSISDN | crm_subscribers_raw | latest snapshot, duplicates resolved, one row per hashed number |
 | `subscriber_history` | number and period | crm_subscribers_raw | SCD type 2 on the hashed number: who held it, on which plan |
 | `dealers` | dealer version | crm_dealers_raw | SCD type 2 |
 | `sim_activations` | activation | crm_activations_raw | latest snapshot, typed |
@@ -56,12 +56,12 @@ network hour hides leakage, and a dealer missing from a snapshot gets closed.
 1. `snapshot_date` comes from the file name (`crm_subscribers_YYYYMMDD.json`). Use the latest snapshot only.
 2. If several records share an MSISDN, keep the latest `Activation_Date__c`; on a tie, the highest `Name`.
    This gives 1,000 rows from 1,020. Keep a `crm_record_count` column so resolved duplicates stay visible.
-3. `msisdn_hash = sha2(MSISDN__c, 256)`, which matches NOS and RVMS. The raw MSISDN stops here and is not in any
-   Silver table.
+3. `msisdn_hash` is a keyed hash (HMAC) made before landing by `src/ingestion/privacy.py`, the same for CRM, NOS, RVMS
+   and BRMS. The raw number never reaches Databricks.
 
-**Known privacy limit:** the hash has no secret, and there are few enough Nigerian numbers to hash them all and look
-one up. It is a join key, not anonymisation. Gold therefore uses `subscriber_id`, never the hash. In production the
-sources would use a keyed hash (HMAC).
+**Privacy limit:** the hash can't be reversed by guessing without the key, but whoever holds the key can still link it to a
+person. It is pseudonymised, not anonymous, so the NDPR still applies. Gold uses `subscriber_id`,
+never the hash.
 
 ### Subscriber history (SCD2)
 Versions are kept per phone number, not per customer. Events are matched to whoever held the number on the day, and Q1

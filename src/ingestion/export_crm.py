@@ -7,6 +7,7 @@ Bronze table reads only its own files.
   python src/ingestion/export_crm.py --date 2026-02-10   the same current data with another snapshot date
 
 Salesforce only returns its current state, so there is no recheck of earlier days.
+Phone numbers are replaced by keyed hashes here, so raw numbers never reach Databricks.
 """
 import json
 import os
@@ -16,6 +17,7 @@ from dotenv import load_dotenv
 from simple_salesforce import Salesforce
 
 from landing import ExportError, Extract, run
+from privacy import hash_msisdn
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "data_generation"))
 from generate_all import get_salesforce_jwt_token
@@ -61,13 +63,33 @@ def fetch_object(sf, object_name):
     return [{k: v for k, v in r.items() if k != "attributes"} for r in records]
 
 
+def without_raw_numbers(subscribers):
+    """Replaces MSISDN__c by msisdn_hash. A missing or impossible number gives no hash and is reported."""
+    sent, unusable = [], []
+    for record in subscribers:
+        record = dict(record)
+        number = record.pop("MSISDN__c")
+        try:
+            record["msisdn_hash"] = hash_msisdn(number) if number else None
+        except ValueError:
+            record["msisdn_hash"] = None
+        if record["msisdn_hash"] is None:
+            unusable.append(record["Name"])
+        sent.append(record)
+    if unusable:
+        print(f"WARNING {len(unusable)} subscribers without a usable phone number: {', '.join(unusable[:20])}")
+    return sent
+
+
 def extract_day(day):
     token, instance_url = get_salesforce_jwt_token()
     sf = Salesforce(instance_url=instance_url, session_id=token)
     # All three are read before any is sent, so one failure sends none of them.
+    records = {label: fetch_object(sf, object_name) for label, object_name in OBJECTS.items()}
+    records["subscribers"] = without_raw_numbers(records["subscribers"])
     return [[Extract(f"crm_{label}", f"crm/{label}", f"crm_{label}_{day:%Y%m%d}", "json",
-                     [json.dumps(r, default=str) for r in fetch_object(sf, object_name)])]
-            for label, object_name in OBJECTS.items()]
+                     [json.dumps(r, default=str) for r in rows])]
+            for label, rows in records.items()]
 
 
 if __name__ == "__main__":

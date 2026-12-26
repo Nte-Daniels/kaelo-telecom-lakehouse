@@ -20,6 +20,11 @@ from concurrent.futures import ThreadPoolExecutor
 B, S = "kaelo_dev.bronze", "kaelo_dev.silver"
 
 EQUAL = "all equal, above zero"
+TABLES = [f"{B}.{t}" for t in ("landing_manifests_raw", "brms_billing_raw", "crm_dealers_raw", "crm_subscribers_raw",
+          "crm_activations_raw", "network_events_raw", "recharge_events_raw", "tower_reference_raw", "tariff_reference_raw")]
+TABLES += [f"{S}.{t}" for t in ("landing_audit", "subscribers", "subscriber_history", "sim_activations", "cell_towers",
+           "tariff_rates", "network_events", "recharge_events", "billing_records", "billing_reconciliation",
+           "sim_daily_activity", "sim_box_labels", "sim_dormancy", "dealers")]
 
 
 def latest(table):
@@ -38,12 +43,12 @@ CRM_SUBSCRIBERS, CRM_ACTIVATIONS = latest_crm("crm_subscribers_raw"), latest_crm
 SNAPSHOT_DATE = "to_date(regexp_extract(_source_file_name, '([0-9]{8})', 1), 'yyyyMMdd')"
 
 # Who held each number according to each CRM snapshot, and the days that snapshot speaks for.
-HOLDERS = f"""(SELECT sha2(MSISDN__c, 256) AS msisdn_hash, Name, Tariff_Plan_ID__c AS plan, Subscriber_Segment__c AS segment,
+HOLDERS = f"""(SELECT msisdn_hash, Name, Tariff_Plan_ID__c AS plan, Subscriber_Segment__c AS segment,
         if(day = min(day) OVER (), DATE'1900-01-01', day) AS from_day, coalesce(next_day, DATE'9999-01-01') AS until_day
     FROM (SELECT *, {SNAPSHOT_DATE} AS day FROM {latest("crm_subscribers_raw")})
     JOIN (SELECT day AS d, lead(day) OVER (ORDER BY day) AS next_day
           FROM (SELECT DISTINCT {SNAPSHOT_DATE} AS day FROM {B}.crm_subscribers_raw)) ON day = d
-    QUALIFY row_number() OVER (PARTITION BY day, MSISDN__c ORDER BY Activation_Date__c DESC, Name DESC) = 1)"""
+    QUALIFY row_number() OVER (PARTITION BY day, msisdn_hash ORDER BY Activation_Date__c DESC, Name DESC) = 1)"""
 
 # name, SQL returning one row, expected row (values compared as text) or EQUAL
 CHECKS = [
@@ -57,14 +62,15 @@ CHECKS = [
          WHERE NOT coalesce(n = 24 AND r = 1 AND b = 1, false)""", ["0"]),
     ("subscribers: one row per ID and per number, for every number in the newest CRM snapshot",
      f"""SELECT count(*), count(DISTINCT subscriber_id), count(DISTINCT msisdn_hash),
-         (SELECT count(DISTINCT MSISDN__c) FROM {CRM_SUBSCRIBERS}) FROM {S}.subscribers""", EQUAL),
+         (SELECT count(DISTINCT msisdn_hash) FROM {CRM_SUBSCRIBERS}) FROM {S}.subscribers""", EQUAL),
     ("subscribers: every CRM record is accounted for, duplicates included",
      f"SELECT sum(crm_record_count), (SELECT count(*) FROM {CRM_SUBSCRIBERS}) FROM {S}.subscribers", EQUAL),
     ("subscribers: the kept record is never older than one it replaced",
      f"""SELECT count(*) FROM {S}.subscribers s JOIN {CRM_SUBSCRIBERS} r
-         ON s.msisdn_hash = sha2(r.MSISDN__c, 256) WHERE r.Activation_Date__c > string(s.activation_date)""", ["0"]),
-    ("subscribers: no raw phone number in any column",
-     f"SELECT count(*) FROM {S}.subscribers s WHERE to_json(struct(s.*)) RLIKE '\"0[789][01][0-9]{{8}}\"'", ["0"]),
+         ON s.msisdn_hash = r.msisdn_hash WHERE r.Activation_Date__c > string(s.activation_date)""", ["0"]),
+    ("privacy: raw phone numbers in any column of any Bronze or Silver table",
+     "SELECT sum(n) FROM (" + " UNION ALL ".join(f"""SELECT count(*) AS n FROM {table} t
+         WHERE to_json(struct(t.*)) RLIKE '\"([+]?234|0)[789][01][0-9]{{8}}\"'""" for table in TABLES) + ")", ["0"]),
     ("events: every event belongs to whoever held the number that day, according to CRM",
      f"""SELECT (SELECT count(*) FROM {S}.network_events) + (SELECT count(*) FROM {S}.recharge_events), count(*),
          count_if(e.subscriber_id = h.Name) FROM (SELECT msisdn_hash, event_date, subscriber_id FROM {S}.network_events
@@ -164,10 +170,10 @@ CHECKS = [
     ("Q3: the same dormant SIMs are found straight from Bronze, without Silver",
      f"""SELECT count(*), count(b.id), count(q.id) FROM
          (SELECT a.Name AS id FROM {CRM_ACTIVATIONS} a
-          JOIN (SELECT DISTINCT Name, MSISDN__c FROM {B}.crm_subscribers_raw) s ON a.Subscriber_ID__c = s.Name
+          JOIN (SELECT DISTINCT Name, msisdn_hash FROM {B}.crm_subscribers_raw) s ON a.Subscriber_ID__c = s.Name
           LEFT ANTI JOIN (SELECT msisdn_hash, event_date FROM {NOS}
                           UNION ALL SELECT msisdn_hash, event_date FROM {RVMS} WHERE op_type <> 'DELETE') e
-          ON e.msisdn_hash = sha2(s.MSISDN__c, 256)
+          ON e.msisdn_hash = s.msisdn_hash
           AND datediff(e.event_date, substr(a.Activation_Timestamp__c, 1, 10)) BETWEEN 0 AND 30
           WHERE date_add(substr(a.Activation_Timestamp__c, 1, 10), 30) <= (SELECT max(event_date) FROM {B}.network_events_raw)) b
          FULL JOIN (SELECT activation_id AS id FROM {S}.sim_dormancy WHERE is_judgeable AND is_dormant) q ON b.id = q.id""",

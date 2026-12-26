@@ -61,7 +61,7 @@ def generate(day):
 
 
 def check(day, d):
-    current = {g.sha256(s["MSISDN__c"]): s for s in g.current_subscribers(d.subscribers)}
+    current = {g.hash_msisdn(s["MSISDN__c"]): s for s in g.current_subscribers(d.subscribers)}
     billable = d.network[d.network["call_direction"] == "MO"]
     lost = billable[~billable["cdr_id"].isin(d.bills["cdr_id"])]
     rates = {(r["tariff_plan_id"], r["service_type"]): r for r in g.tariff_reference_rows()}
@@ -69,7 +69,7 @@ def check(day, d):
                                  e.duration_seconds, e.data_volume_kb) for e in lost.itertuples())
     signals = voice_days(SimpleNamespace(nos=d.network))
     flagged = set(signals.index[signals["all_four"]].get_level_values("msisdn_hash"))
-    dormant = {g.sha256(m) for m in d.truth["dormant"]}
+    dormant = {g.hash_msisdn(m) for m in d.truth["dormant"]}
     active = pd.concat([d.network["msisdn_hash"], d.recharges["msisdn_hash"]])
     results = [
         ("volume", len(d.network) == g.EVENTS_PER_DAY and len(d.recharges) == g.RECHARGE_PER_DAY,
@@ -79,7 +79,7 @@ def check(day, d):
         ("active CRM subscribers only", all(current[h]["Status__c"] == "ACTIVE" for h in active.unique()), ""),
         ("dormant SIMs stay unused", not active.isin(dormant).any(), ""),
         ("unbilled share is 7-9%", 0.07 <= len(lost) / len(billable) <= 0.09, f"{len(lost) / len(billable):.2%}"),
-        ("SIM boxes flagged, nobody else", flagged == {g.sha256(m) for m in d.truth["sim_boxes"]}, f"{len(flagged)} SIMs"),
+        ("SIM boxes flagged, nobody else", flagged == {g.hash_msisdn(m) for m in d.truth["sim_boxes"]}, f"{len(flagged)} SIMs"),
     ]
     if day == CHANGE_DAY:
         for name in (PLAN_CHANGE[0], NEW_CUSTOMER["Name"]):
@@ -107,7 +107,7 @@ def load_top_up(day, subscribers):
             cur.execute("""INSERT INTO ncon_rvms.recharge_events (event_id, op_type, msisdn_hash, event_type, voucher_pin_hash,
                 redemption_cell_id, amount_ngn, bundle_type, event_date, event_ts, state_code)
                 VALUES (%s, 'INSERT', %s, 'VOUCHER_REDEEMED', %s, %s, 200, NULL, %s, %s, %s) ON CONFLICT (event_id) DO NOTHING""",
-                (event_id, g.sha256(number), g.sha256("planted-pin"), cell["cell_id"], TOP_UP_AT.date(), TOP_UP_AT,
+                (event_id, g.hash_msisdn(number), g.sha256("planted-pin"), cell["cell_id"], TOP_UP_AT.date(), TOP_UP_AT,
                  cell["state_code"]))
         else:
             cur.execute("UPDATE ncon_rvms.recharge_events SET op_type = 'DELETE' WHERE event_id = %s", (event_id,))
