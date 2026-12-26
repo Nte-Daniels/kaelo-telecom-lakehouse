@@ -15,6 +15,7 @@ questions at the most detailed level. Gold only adds up and presents Silver resu
 | Table | One row per | Built from | Main rules |
 |---|---|---|---|
 | `subscribers` | MSISDN | crm_subscribers_raw | latest snapshot, duplicates resolved, MSISDN hashed |
+| `subscriber_history` | number and period | crm_subscribers_raw | SCD type 2 on the hashed number: who held it, on which plan |
 | `dealers` | dealer version | crm_dealers_raw | SCD type 2 |
 | `sim_activations` | activation | crm_activations_raw | latest snapshot, typed |
 | `cell_towers` | cell | tower_reference_raw | typed |
@@ -62,6 +63,17 @@ network hour hides leakage, and a dealer missing from a snapshot gets closed.
 one up. It is a join key, not anonymisation. Gold therefore uses `subscriber_id`, never the hash. In production the
 sources would use a keyed hash (HMAC).
 
+### Subscriber history (SCD2)
+Versions are kept per phone number, not per customer. Events are matched to whoever held the number on the day, and Q1
+uses the plan and segment of that day. So a plan change never reprices past usage, and a reassigned number doesn't pass
+its old calls to the new owner. `subscribers` still holds the current record only.
+
+**Known limit:** if one snapshot holds two owners of a number, the latest activation wins for the whole period before it.
+
+### Recharges
+The last state of each recharge wins. A `DELETE` keeps its row with `is_reversed = true`, but doesn't count as SIM use:
+otherwise a dealer could top up a dormant SIM and take the money back.
+
 ### Dealers (SCD2)
 `create_auto_cdc_from_snapshot_flow` compares each full CRM snapshot with the one before it and writes the versions.
 A source function hands it snapshots in date order. The metadata columns are left out of the comparison; otherwise
@@ -96,7 +108,7 @@ with `delta.feature.timestampNtz`.
 ### Q1: `billing_reconciliation`
 1. Start from billable events only.
 2. LEFT JOIN `billing_records` on `cdr_id`. Never on subscriber.
-3. Price each event with the subscriber's plan and the rate in force on the event date.
+3. Price each event with the plan the subscriber was on that day, and the rate in force that day.
 4. Set `status`:
    - `BILLED`: a match exists
    - `UNBILLED`: no match, and the BRMS file for that date arrived complete
@@ -125,7 +137,7 @@ Impact = outgoing (MO) calls × (₦50 − ₦8). The brief says "calls"; incomi
 ### Q3: `sim_dormancy`
 - `is_judgeable`: all 24 NOS hours and the RVMS file were accepted for every day from activation to 30 days after it, and
   the subscriber is known.
-- `is_dormant`: no NOS or RVMS event from the activation date to 30 days after it. NULL when that can't be known yet:
+- `is_dormant`: no NOS event, and no RVMS recharge that wasn't reversed, from the activation date to 30 days after it. NULL when that can't be known yet:
   missing data must not count against a dealer.
 - The commission comes from the activation. Gold adds the dealer's details from the version valid on that date.
 
@@ -167,8 +179,8 @@ Each step is checked against the table above before the next one starts.
    and activations before that day still use the old terms.
 
 ## Decisions (all taken as recommended)
-1. **Subscriber history.** Recommended: keep only the current record for now. If a subscriber changes plan, older usage
-   would be priced at the new plan, so production needs SCD2 here too. Our data has no plan changes.
+1. **Subscriber history.** First decided to keep only the current record. Replaced on 26 December 2026 by
+   `subscriber_history`, so that plan changes and reassigned numbers are priced correctly.
 2. **Q2 impact on outgoing calls only.** Recommended. Counting all 50,949 calls would give ₦2,139,858.
 3. **Date of the CRM snapshot.** Recommended: export with `--date 2026-02-10`, the last day of data, instead of today.
    B12's second snapshot then follows it naturally.

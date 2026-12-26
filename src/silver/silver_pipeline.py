@@ -123,14 +123,53 @@ def latest_snapshot(source):
     return df.join(newest, "snapshot_date")
 
 
-def latest_per_key(df, key):
+def snapshot_feed(source, prepare):
+    """Source function for a history table: hands over CRM snapshots one at a time, oldest first.
+
+    prepare(df) picks and types the columns to track. Any difference in them starts
+    a new version, so file details must not be among them.
+    """
+    def next_snapshot(last_version):
+        snapshots = with_snapshot_date(source).withColumn("version", expr("string(snapshot_date)"))
+        if last_version is not None:
+            snapshots = snapshots.where(col("version") > last_version)
+        version = snapshots.selectExpr("min(version) AS version").first()["version"]
+        if version is None:
+            return None  # no more snapshots
+        return prepare(snapshots.where(col("version") == version)), version
+    return next_snapshot
+
+
+def with_validity(history_table, source):
+    """Add valid_from, valid_to, is_current and the source file to a history table.
+
+    To find the version for a date: date >= valid_from AND (valid_to IS NULL OR date < valid_to)
+    """
+    files = with_snapshot_date(source).groupBy("snapshot_date").agg(max_("_source_file_name").alias("_source_file_name"))
+    first = files.agg(expr("min(snapshot_date)").alias("first_snapshot_date"))
+    return (
+        spark.read.table(history_table)
+            .withColumn("snapshot_date", expr("CAST(__START_AT AS DATE)"))
+            .join(files, "snapshot_date", "left")
+            .crossJoin(first)
+            # History starts at our first snapshot, which is later than most events.
+            # Those first versions count as valid from the beginning.
+            .withColumn("valid_from", expr(
+                "CASE WHEN snapshot_date = first_snapshot_date THEN DATE'1900-01-01' ELSE snapshot_date END"))
+            .withColumn("valid_to", expr("CAST(__END_AT AS DATE)"))
+            .withColumn("is_current", expr("__END_AT IS NULL"))
+            .drop("__START_AT", "__END_AT", "first_snapshot_date")
+    )
+
+
+def latest_per_key(df, key, *tie_breaks):
     """One row per key, from the newest file, so a re-sent file can't count twice.
 
     Rows without a key are all kept here. They are not copies of each other, and
     the table's own rule decides whether to drop or flag them.
     """
     newest_first = Window.partitionBy(key).orderBy(
-        col("_source_file_modification_time").desc_nulls_last(), col("_source_file_name").desc()
+        col("_source_file_modification_time").desc_nulls_last(), col("_source_file_name").desc(), *tie_breaks
     )
     return (
         df.withColumn("_rank", row_number().over(newest_first))
@@ -139,36 +178,41 @@ def latest_per_key(df, key):
     )
 
 
+def subscriber_on_day(columns):
+    """Subscriber versions, renamed so they can be joined to events on number and day."""
+    return broadcast(spark.read.table("subscriber_history").select(
+        col("msisdn_hash").alias("held_number"), "valid_from", "valid_to", *columns
+    ))
+
+
+HELD_THAT_DAY = "msisdn_hash = held_number AND event_date >= valid_from AND (valid_to IS NULL OR event_date < valid_to)"
+
+
 def add_subscriber_and_location(events, cell_column):
-    """Add the subscriber, and the state and LGA of the cell.
+    """Add whoever held the number that day, and the state and LGA of the cell.
 
     LEFT joins: an event that matches nothing keeps its row with NULLs and is
-    flagged. Both lookups have one row per key, so no event can be repeated.
+    flagged. Both lookups match at most one row, so no event can be repeated.
     """
-    subscribers = spark.read.table("subscribers").select("msisdn_hash", "subscriber_id")
     cells = spark.read.table("cell_towers").select(col("cell_id").alias(cell_column), "state_code", "lga")
-    return events.join(broadcast(subscribers), "msisdn_hash", "left").join(broadcast(cells), cell_column, "left")
+    return (
+        events.join(subscriber_on_day(["subscriber_id"]), expr(HELD_THAT_DAY), "left")
+            .drop("held_number", "valid_from", "valid_to")
+            .join(broadcast(cells), cell_column, "left")
+    )
 
 
-# ── CRM: Subscribers (current record only) ───────────────────────────────────
-# One row per phone number. Usage joins on msisdn_hash, so a second row for the
-# same number would count its usage twice. The raw number stops here.
-@dp.materialized_view(
-    name="subscribers",
-    comment="Current subscriber per phone number. Duplicate CRM records resolved to the latest activation. MSISDN hashed.",
-    table_properties=SILVER,
-)
-@dp.expect_or_drop("has_subscriber_id", "subscriber_id IS NOT NULL")
-@dp.expect("has_tariff_plan", "tariff_plan_id IS NOT NULL")  # without a plan, Q1 cannot price the usage
-@dp.expect("valid_segment", "segment IS NOT NULL AND segment IN ('PREPAID', 'POSTPAID', 'ENTERPRISE')")
-@dp.expect("valid_status", "status IS NOT NULL AND status IN ('ACTIVE', 'SUSPENDED', 'TERMINATED', 'PORTED_OUT')")
-@dp.expect("valid_activation_date", "activation_date IS NOT NULL")
-@dp.expect("has_location", "home_state_code IS NOT NULL AND home_lga IS NOT NULL")
-def subscribers():
-    same_number = Window.partitionBy("MSISDN__c")
+# ── CRM: Subscribers ─────────────────────────────────────────────────────────
+def one_record_per_number(snapshots):
+    """Resolve CRM duplicates within each snapshot: the latest activation wins.
+
+    Usage joins on msisdn_hash, so a second row for the same number would count
+    its usage twice. The raw number stops here.
+    """
+    same_number = Window.partitionBy("snapshot_date", "MSISDN__c")
     newest_first = same_number.orderBy(col("activation_date").desc_nulls_last(), col("Name").desc())
     return (
-        latest_snapshot("crm_subscribers")
+        snapshots
             .withColumn("activation_date", expr("try_cast(Activation_Date__c AS DATE)"))
             .withColumn("crm_record_count", count("*").over(same_number))
             .withColumn("_rank", row_number().over(newest_first))
@@ -188,6 +232,50 @@ def subscribers():
                 "_source_file_name",
             )
     )
+
+
+@dp.materialized_view(
+    name="subscribers",
+    comment="Current subscriber per phone number. Duplicate CRM records resolved to the latest activation. MSISDN hashed.",
+    table_properties=SILVER,
+)
+@dp.expect_or_drop("has_subscriber_id", "subscriber_id IS NOT NULL")
+@dp.expect("has_tariff_plan", "tariff_plan_id IS NOT NULL")  # without a plan, Q1 cannot price the usage
+@dp.expect("valid_segment", "segment IS NOT NULL AND segment IN ('PREPAID', 'POSTPAID', 'ENTERPRISE')")
+@dp.expect("valid_status", "status IS NOT NULL AND status IN ('ACTIVE', 'SUSPENDED', 'TERMINATED', 'PORTED_OUT')")
+@dp.expect("valid_activation_date", "activation_date IS NOT NULL")
+@dp.expect("has_location", "home_state_code IS NOT NULL AND home_lga IS NOT NULL")
+def subscribers():
+    return one_record_per_number(latest_snapshot("crm_subscribers"))
+
+
+# History per phone number, not per customer. A plan change must not reprice past
+# usage, and when a number is reassigned, each call belongs to whoever held it then.
+def subscriber_versions(snapshot):
+    return one_record_per_number(snapshot).where("msisdn_hash IS NOT NULL AND subscriber_id IS NOT NULL").drop(
+        "crm_record_count", "snapshot_date", "_source_file_name"
+    )
+
+
+dp.create_streaming_table(
+    name="subscribers_scd2",
+    comment="Subscriber versions as Databricks maintains them from the CRM snapshots. Use subscriber_history instead.",
+    table_properties=SILVER,
+)
+dp.create_auto_cdc_from_snapshot_flow(
+    target="subscribers_scd2", source=snapshot_feed("crm_subscribers", subscriber_versions),
+    keys=["msisdn_hash"], stored_as_scd_type=2,
+)
+
+
+@dp.materialized_view(
+    name="subscriber_history",
+    comment="Who held each phone number, on which plan and segment, and when. valid_to is the first day it no longer applies.",
+    table_properties=SILVER,
+)
+@dp.expect("has_tariff_plan", "tariff_plan_id IS NOT NULL")
+def subscriber_history():
+    return with_validity("subscribers_scd2", "crm_subscribers")
 
 
 # ── CRM: SIM Activations ─────────────────────────────────────────────────────
@@ -321,13 +409,18 @@ def network_events():
 @dp.expect("state_agrees_with_cell", "source_state_code <=> state_code")
 @dp.expect("valid_time", "event_ts IS NOT NULL AND event_date <=> to_date(event_ts)")
 @dp.expect("valid_amount", "amount_ngn IS NOT NULL AND amount_ngn >= 0")
+@dp.expect("valid_op_type", "op_type IS NOT NULL AND op_type IN ('INSERT', 'UPDATE', 'DELETE')")
 def recharge_events():
-    events = latest_per_key(accepted_rows("rvms"), "event_id").select(
+    # RVMS sends changes, so the last state of each recharge wins. If one file holds
+    # several, a delete comes last.
+    last_change = expr("CASE op_type WHEN 'DELETE' THEN 0 WHEN 'UPDATE' THEN 1 ELSE 2 END")
+    events = latest_per_key(accepted_rows("rvms"), "event_id", last_change).select(
         "event_id",
         "msisdn_hash",
         "event_type",
         "bundle_type",
         "op_type",
+        expr("op_type <=> 'DELETE'").alias("is_reversed"),  # kept for the audit trail, never counted as use
         expr("try_cast(amount_ngn AS DECIMAL(12,2))").alias("amount_ngn"),
         expr("try_cast(event_ts AS TIMESTAMP_NTZ)").alias("event_ts"),
         expr("try_cast(event_date AS DATE)").alias("event_date"),
@@ -391,7 +484,6 @@ def billing_reconciliation():
         col("period_date").alias("event_date"), expr("true").alias("bill_file_arrived")
     )
 
-    customers = spark.read.table("subscribers").select("subscriber_id", "segment", "tariff_plan_id")
     rates = spark.read.table("tariff_rates").select(
         col("tariff_plan_id").alias("rate_plan_id"), "service_type", "unit", "rate_ngn", "effective_from", "effective_to"
     )
@@ -401,7 +493,7 @@ def billing_reconciliation():
 
     return (
         spark.read.table("network_events").where("is_billable")
-            .join(broadcast(customers), "subscriber_id", "left")
+            .join(subscriber_on_day(["segment", "tariff_plan_id"]), expr(HELD_THAT_DAY), "left")  # the plan that day
             .join(broadcast(rates), rate_applies, "left")
             .join(bills, "cdr_id", "left")
             .join(broadcast(billed_days), "event_date", "left")
@@ -529,10 +621,12 @@ def sim_dormancy():
 
     # Any sign of life counts: calls, texts and data in either direction, or a top-up.
     activity = network.select("subscriber_id", "event_date").unionByName(
-        recharges.select("subscriber_id", "event_date")
+        # A reversed top-up is not use. Otherwise a dealer could top up a dormant SIM and take it back.
+        recharges.where("NOT is_reversed").select("subscriber_id", "event_date")
     ).groupBy("subscriber_id", "event_date").agg(count("*").alias("events"))
 
-    known = spark.read.table("subscribers").select("subscriber_id", expr("true").alias("is_known"))
+    # From the history, so a SIM whose number was later reassigned still counts as known.
+    known = spark.read.table("subscriber_history").select("subscriber_id", expr("true").alias("is_known")).distinct()
     activations = (
         spark.read.table("sim_activations")
             .withColumn("window_end_date", expr(f"date_add(activation_date, {DORMANCY_DAYS})"))
@@ -581,17 +675,9 @@ def sim_dormancy():
 # ── CRM: Dealers (full history, SCD type 2) ──────────────────────────────────
 # A dealer's tier and commission rate can change. Keeping each version means a
 # commission is judged against the terms on the day, not today's terms.
-def next_dealer_snapshot(last_version):
-    """Hand over dealer snapshots one at a time, oldest first. None when there are no more."""
-    snapshots = with_snapshot_date("crm_dealers").withColumn("version", expr("string(snapshot_date)"))
-    if last_version is not None:
-        snapshots = snapshots.where(col("version") > last_version)
-    version = snapshots.selectExpr("min(version) AS version").first()["version"]
-    if version is None:
-        return None
+def dealer_versions(snapshot):
     # Typed here, so a formatting change (0.03 to 0.0300) is not a new version.
-    # File details are left out, or every daily file would look like a change.
-    dealers = snapshots.where((col("version") == version) & col("Name").isNotNull()).select(
+    return snapshot.where("Name IS NOT NULL").select(
         col("Name").alias("dealer_id"),
         col("Dealer_Name__c").alias("dealer_name"),
         col("Dealer_Type__c").alias("dealer_type"),
@@ -602,7 +688,6 @@ def next_dealer_snapshot(last_version):
         col("Status__c").alias("status"),
         expr("try_cast(Activation_Date__c AS DATE)").alias("activation_date"),
     )
-    return dealers, version
 
 
 dp.create_streaming_table(
@@ -611,11 +696,10 @@ dp.create_streaming_table(
     table_properties=SILVER,
 )
 dp.create_auto_cdc_from_snapshot_flow(
-    target="dealers_scd2", source=next_dealer_snapshot, keys=["dealer_id"], stored_as_scd_type=2
+    target="dealers_scd2", source=snapshot_feed("crm_dealers", dealer_versions), keys=["dealer_id"], stored_as_scd_type=2
 )
 
 
-# To find the version for a date: date >= valid_from AND (valid_to IS NULL OR date < valid_to)
 @dp.materialized_view(
     name="dealers",
     comment="One row per dealer version. valid_to is the first day the version no longer applies, NULL if it still does.",
@@ -626,32 +710,4 @@ dp.create_auto_cdc_from_snapshot_flow(
 @dp.expect("has_location", "state_code IS NOT NULL AND lga IS NOT NULL")
 @dp.expect("has_status", "status IS NOT NULL")
 def dealers():
-    # The file that first showed each version, so it can be traced to its source.
-    files = with_snapshot_date("crm_dealers").groupBy("snapshot_date").agg(
-        max_("_source_file_name").alias("_source_file_name")
-    )
-    first = files.agg(expr("min(snapshot_date)").alias("first_snapshot_date"))
-    return (
-        spark.read.table("dealers_scd2")
-            .withColumn("snapshot_date", expr("CAST(__START_AT AS DATE)"))
-            .join(files, "snapshot_date", "left")
-            .crossJoin(first)
-            .select(
-                "dealer_id",
-                "dealer_name",
-                "dealer_type",
-                "state_code",
-                "lga",
-                "commission_tier",
-                "commission_rate",
-                "status",
-                "activation_date",
-                # History starts at our first snapshot, which is later than most
-                # events. Those first versions count as valid from the beginning.
-                expr("CASE WHEN snapshot_date = first_snapshot_date THEN DATE'1900-01-01' ELSE snapshot_date END").alias("valid_from"),
-                expr("CAST(__END_AT AS DATE)").alias("valid_to"),
-                expr("__END_AT IS NULL").alias("is_current"),
-                "snapshot_date",
-                "_source_file_name",
-            )
-    )
+    return with_validity("dealers_scd2", "crm_dealers")

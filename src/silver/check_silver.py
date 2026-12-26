@@ -141,6 +141,15 @@ CHECKS = [
     ("Q3: missing subscriber, dealer, window or commission",
      f"""SELECT count(*) FROM {S}.sim_dormancy WHERE NOT coalesce(is_known_subscriber AND dealer_id IS NOT NULL
          AND window_end_date IS NOT NULL AND commission_ngn >= 0, false)""", ["0"]),
+    ("subscriber_history: one current version per number, the same as the subscribers table",
+     f"""SELECT count(*), count(s.subscriber_id) FROM {S}.subscriber_history h LEFT JOIN {S}.subscribers s
+         ON h.msisdn_hash = s.msisdn_hash AND h.subscriber_id = s.subscriber_id AND h.tariff_plan_id = s.tariff_plan_id
+         AND h.segment = s.segment AND h.status = s.status WHERE h.is_current""", ["1000", "1000"]),
+    ("subscriber_history: no number has two versions on the same day, and no raw phone number is in it",
+     f"""SELECT (SELECT count(*) FROM {S}.subscriber_history a JOIN {S}.subscriber_history b
+             ON a.msisdn_hash = b.msisdn_hash AND a.valid_from < b.valid_from AND coalesce(a.valid_to, DATE'9999-01-01') > b.valid_from),
+         (SELECT count(*) FROM {S}.subscriber_history h WHERE to_json(struct(h.*)) RLIKE '\"0[789][01][0-9]{{8}}\"')""",
+     ["0", "0"]),
     ("dealers: 150 current versions, one per dealer",
      f"SELECT count(*), count(DISTINCT dealer_id) FROM {S}.dealers WHERE is_current", ["150", "150"]),
     ("dealers: 154 versions, 4 closed on 11 February, 146 dealers with a single version",
