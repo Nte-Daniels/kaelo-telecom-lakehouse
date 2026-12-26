@@ -5,7 +5,8 @@ partial delivery can never pass as a good one.
 - Data files go up first and the manifest last. The manifest lists each file's
   record count. Silver ignores a file until its manifest and count agree.
 - File names carry the export time, so a correction never overwrites the original.
-- An unchanged period is skipped, so running an export twice is safe.
+- An unchanged period is skipped, so running an export twice is safe. If a file was
+  damaged after it was sent, --date with --resend sends that day again.
 - Any failure ends the program with exit code 1, which is what a scheduler sees.
 """
 import argparse
@@ -125,10 +126,10 @@ def manifest_entry(extract, day, file_name, exported_at):
     }
 
 
-def land(extracts, day):
-    """Upload what is new or changed for one source and day. Returns the number of files sent."""
+def land(extracts, day, resend=False):
+    """Upload what is new or changed for one source and day, or all of it. Returns the number of files sent."""
     source = extracts[0].source
-    already = landed_checksums(source, day)
+    already = {} if resend else landed_checksums(source, day)
     changed = [e for e in extracts if already.get(e.name) != e.checksum]
     if not changed:
         print(f"{source} {day}: unchanged, nothing to send")
@@ -171,7 +172,11 @@ def run(extract_day, description, lookback=LOOKBACK_DAYS, changed_days=None):
                         help=f"one day only. Default: yesterday in Lagos, plus a recheck of the {lookback} days before")
     parser.add_argument("--backfill-start", type=date.fromisoformat)
     parser.add_argument("--backfill-end", type=date.fromisoformat)
+    parser.add_argument("--resend", action="store_true",
+                        help="with --date: send the day again even if nothing changed, to replace a held file")
     args = parser.parse_args()
+    if args.resend and not args.date:
+        parser.error("--resend needs --date")
     if bool(args.backfill_start) != bool(args.backfill_end):
         parser.error("--backfill-start and --backfill-end go together")
 
@@ -206,7 +211,7 @@ def run(extract_day, description, lookback=LOOKBACK_DAYS, changed_days=None):
             empty = [s[0].source for s in sources if not any(e.lines for e in s)]
             for extracts in sources:
                 if extracts[0].source not in empty:
-                    land(extracts, day)
+                    land(extracts, day, args.resend)
             if empty:
                 raise ExportError(f"no records at all from {', '.join(empty)}")
         except Exception as error:  # reported below and in the exit code; other days still get their chance

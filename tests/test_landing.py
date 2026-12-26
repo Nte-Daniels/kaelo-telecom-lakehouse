@@ -90,6 +90,13 @@ class LandingTest(unittest.TestCase):
         self.assertEqual(self.run_export(extract, "--date", str(DAY)), 0)
         self.assertEqual(len(self.volume.files), before)
 
+    def test_resend_replaces_a_damaged_file(self):
+        extract = lambda day: [hours([2, 1])]
+        self.run_export(extract, "--date", str(DAY))
+        self.assertEqual(self.run_export(extract, "--date", str(DAY), "--resend"), 0)
+        self.assertEqual(len(self.volume.named("_00__")), 2)
+        self.assertEqual(self.run_export(extract, "--resend"), 2)  # never the whole window by accident
+
     def test_late_event_resends_only_its_hour(self):
         landing.land(hours([2, 1]), DAY)
         self.assertEqual(landing.land(hours([2, 2]), DAY), 1)

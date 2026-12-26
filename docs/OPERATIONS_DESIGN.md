@@ -1,6 +1,6 @@
 # Daily run, alerts and deployment
 
-Status: approved on 26 December 2026. Steps 1 to 3 are done.
+Status: approved on 26 December 2026. Steps 1 to 4 are done in dev.
 
 The brief asks for a run between 02:00 and 06:00 Lagos time, an immediate alert on failure, and Databricks Asset Bundles with
 GitHub Actions. Today every step is started by hand from a laptop.
@@ -18,7 +18,8 @@ By hand, the exports and three layers take about 5 minutes, so there is time to 
 
 - **02:20, not 02:00:** GitHub delays or drops jobs that start on the hour, and another job in this workspace runs at 02:00.
 - **If Silver's checks fail, Gold isn't updated.** Yesterday's figures stay, which is safer than wrong ones.
-- **A held file doesn't stop the run.** Silver is built to cope with it, so it raises an alert instead.
+- **A held or missing file doesn't stop the run.** Silver leaves it out and Gold marks the day incomplete, so it raises an alert
+  instead. The Silver checks ask whether Silver is right about the files it accepted; the 05:00 check asks whether all arrived.
 - **Running twice is safe.** Exports skip what hasn't changed, and the 3 days before are always rechecked.
 
 ## Where the exports run
@@ -41,7 +42,14 @@ The exports would use about 4 minutes a night, against roughly 2,000 free minute
 | GitHub never started, or anything else left Gold out of date | `kaelo_readiness` | email from Databricks |
 | a file is held | `kaelo_readiness` | email from Databricks |
 
-Each one is tested by breaking something on purpose. The email address is a setting, not written in the repo.
+Each one is tested by breaking something on purpose. Databricks emails go to whoever deploys the bundle, so no address is written
+in the repo. The schedule of `kaelo_readiness` is written but paused until step 7.
+
+**When a file is held**, the alert names it and the reason:
+- `COUNT_MISMATCH` or `NO_MANIFEST`: the file was damaged or never finished. Send the day again with
+  `python src/ingestion/export_<source>.py --date <day> --resend`, then run `kaelo_daily`. Without `--resend` the export sees that
+  the source hasn't changed and sends nothing.
+- `SHRANK_OVER_10_PERCENT`: ask the CRM team whether the drop is real. If it is, use `approve_snapshot.py`; if not, export again.
 
 ## Setup in code
 - `databricks.yml` describes the three pipelines and two jobs, with two targets: `dev` (`kaelo_dev`) and `prod` (`kaelo_prod`).
@@ -74,8 +82,7 @@ exports treat the data as if it were running that many days late. With 315, the 
 2. `databricks.yml` for dev, linked to the existing pipelines; checks that run inside Databricks (done: a failed Silver
    check stops Gold)
 3. The BRMS drop folder and `KAELO_DAYS_BEHIND` (done)
-4. `kaelo_readiness` and the alerts, each tested by a failure. A held file must raise an alert without stopping the run: today
-   it fails the Silver checks, and so stops Gold
+4. `kaelo_readiness` and the alerts, each tested by a failure (done: late figures, a failed check, and three held files)
 5. Tests on every push
 6. Production: create, load 44 days, compare every table with dev
 7. The nightly schedule, watched for three nights before it is called done

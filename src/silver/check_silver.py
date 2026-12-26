@@ -8,6 +8,10 @@ On a laptop it needs the Databricks CLI to be logged in; the daily job runs it
 inside Databricks, between Silver and Gold. Prints PASS or FAIL with
 the measured value and exits 1 on any failure.
 
+They ask whether Silver is right about the files it accepted. Whether every file
+arrived is a different question, asked by src/gold/check_readiness.py: a late or
+held file must raise an alert, not stop the figures for everything else.
+
 CHECKS work on any day: they compare Silver with what Bronze says, worked out
 again here without using Silver's own logic. BASELINE holds the known totals of
 the generated data up to 10 February 2026. That period is closed, so these only
@@ -20,7 +24,14 @@ import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-CATALOG = sys.argv[sys.argv.index("--catalog") + 1] if "--catalog" in sys.argv else os.getenv("KAELO_CATALOG", "kaelo_dev")
+
+
+def setting(option, variable, default):
+    """From the command line, which the jobs use, or else from the environment."""
+    return sys.argv[sys.argv.index(option) + 1] if option in sys.argv else os.getenv(variable) or default
+
+
+CATALOG = setting("--catalog", "KAELO_CATALOG", "kaelo_dev")
 IN_DATABRICKS = "DATABRICKS_RUNTIME_VERSION" in os.environ
 B, S = f"{CATALOG}.bronze", f"{CATALOG}.silver"
 
@@ -30,20 +41,34 @@ TABLES = [f"{B}.{t}" for t in ("landing_manifests_raw", "brms_billing_raw", "crm
 TABLES += [f"{S}.{t}" for t in ("landing_audit", "subscribers", "subscriber_history", "sim_activations", "cell_towers",
            "tariff_rates", "network_events", "recharge_events", "billing_records", "billing_reconciliation",
            "sim_daily_activity", "sim_box_labels", "sim_dormancy", "dealers")]
+LANDED = ("network_events_raw", "recharge_events_raw", "brms_billing_raw", "crm_dealers_raw", "crm_subscribers_raw", "crm_activations_raw")
+
+
+def usable(table):
+    """Bronze rows, without those of held files. The first check confirms that each file was held for a real reason."""
+    return f"""(SELECT * FROM {B}.{table} WHERE _source_file_name NOT IN
+        (SELECT file_name FROM {S}.landing_audit WHERE status = 'HELD' AND file_name IS NOT NULL))"""
 
 
 def latest(table):
-    """Bronze rows from the newest file of each day or hour. A re-sent file has __<time sent> after its name."""
-    return f"""(SELECT * FROM {B}.{table} QUALIFY _source_file_name = max(_source_file_name) OVER
+    """Usable rows from the newest file of each day or hour. A re-sent file has __<time sent> after its name."""
+    return f"""(SELECT * FROM {usable(table)} QUALIFY _source_file_name = max(_source_file_name) OVER
         (PARTITION BY split(regexp_replace(_source_file_name, '[.][a-z]+$', ''), '__')[0]))"""
 
 
 def latest_crm(table):
-    """The newest CRM snapshot in Bronze."""
-    return f"(SELECT * FROM {B}.{table} WHERE _source_file_name = (SELECT max(_source_file_name) FROM {B}.{table}))"
+    """The newest usable CRM snapshot in Bronze."""
+    return f"(SELECT * FROM {usable(table)} QUALIFY _source_file_name = max(_source_file_name) OVER ())"
+
+
+def complete_days(source, files):
+    """Days for which every file of a source is in use. Silver makes no claim about the others."""
+    return f"""(SELECT period_date FROM {S}.landing_audit WHERE source = '{source}' AND status = 'ACCEPTED'
+        GROUP BY 1 HAVING count(*) = {files})"""
 
 
 NOS, RVMS, BRMS = latest("network_events_raw"), latest("recharge_events_raw"), latest("brms_billing_raw")
+NOS_DAYS, BRMS_DAYS = complete_days("nos", 24), complete_days("brms", 1)
 IS_CHARGE = "coalesce(rating_status, '') NOT IN ('CREDIT_NOTE', 'TAX')"
 CRM_SUBSCRIBERS, CRM_ACTIVATIONS = latest_crm("crm_subscribers_raw"), latest_crm("crm_activations_raw")
 SNAPSHOT_DATE = "to_date(regexp_extract(_source_file_name, '([0-9]{8})', 1), 'yyyyMMdd')"
@@ -53,19 +78,19 @@ HOLDERS = f"""(SELECT msisdn_hash, Name, Tariff_Plan_ID__c AS plan, Subscriber_S
         if(day = min(day) OVER (), DATE'1900-01-01', day) AS from_day, coalesce(next_day, DATE'9999-01-01') AS until_day
     FROM (SELECT *, {SNAPSHOT_DATE} AS day FROM {latest("crm_subscribers_raw")})
     JOIN (SELECT day AS d, lead(day) OVER (ORDER BY day) AS next_day
-          FROM (SELECT DISTINCT {SNAPSHOT_DATE} AS day FROM {B}.crm_subscribers_raw)) ON day = d
+          FROM (SELECT DISTINCT {SNAPSHOT_DATE} AS day FROM {usable("crm_subscribers_raw")})) ON day = d
     QUALIFY row_number() OVER (PARTITION BY day, msisdn_hash ORDER BY Activation_Date__c DESC, Name DESC) = 1)"""
 
 # name, SQL returning one row, expected row (values compared as text) or EQUAL
 CHECKS = [
-    ("landing_audit: nothing held, and every used file has the number of records its source counted",
-     f"""SELECT count_if(status = 'HELD'), count_if(status = 'ACCEPTED' AND NOT expected_count <=> actual_count)
-         FROM {S}.landing_audit""", ["0", "0"]),
-    ("landing_audit: days without all 24 network hours, the recharge file and the billing file",
-     f"""SELECT count(*) FROM (SELECT explode(sequence(min(period_date), max(period_date))) AS day FROM {S}.landing_audit
-         WHERE source = 'nos') LEFT JOIN (SELECT period_date, count_if(source = 'nos') AS n, count_if(source = 'rvms') AS r,
-         count_if(source = 'brms') AS b FROM {S}.landing_audit WHERE status = 'ACCEPTED' GROUP BY 1) ON day = period_date
-         WHERE NOT coalesce(n = 24 AND r = 1 AND b = 1, false)""", ["0"]),
+    ("landing_audit: files used although their record count is wrong, and files held for a count that is right",
+     f"""SELECT count_if(status <> 'HELD' AND NOT promised <=> arrived),
+         count_if(hold_reason = 'COUNT_MISMATCH' AND promised <=> arrived) + count_if(hold_reason = 'NO_MANIFEST' AND promised IS NOT NULL)
+         FROM (SELECT status, hold_reason, promised, coalesce(arrived, 0) AS arrived FROM {S}.landing_audit
+         LEFT JOIN (SELECT file_name, record_count AS promised FROM {B}.landing_manifests_raw WHERE record_type = 'MANIFEST'
+             AND file_name IS NOT NULL) USING (file_name)
+         LEFT JOIN ({" UNION ALL ".join(f"SELECT _source_file_name AS file_name, count(*) AS arrived FROM {B}.{t} GROUP BY 1"
+             for t in LANDED)}) USING (file_name) WHERE file_name IS NOT NULL)""", ["0", "0"]),
     ("subscribers: one row per ID and per number, for every number in the newest CRM snapshot",
      f"""SELECT count(*), count(DISTINCT subscriber_id), count(DISTINCT msisdn_hash),
          (SELECT count(DISTINCT msisdn_hash) FROM {CRM_SUBSCRIBERS}) FROM {S}.subscribers""", EQUAL),
@@ -99,7 +124,7 @@ CHECKS = [
      f"""SELECT count(*) FROM (SELECT s.subscriber_id FROM {S}.subscribers s LEFT JOIN {S}.tariff_rates t
          USING (tariff_plan_id) GROUP BY 1 HAVING count(t.rate_ngn) <> 3)""", ["0"]),
     ("network_events: one row for every session in Bronze",
-     f"""SELECT count(*), count(DISTINCT session_id), (SELECT count(DISTINCT session_id) FROM {B}.network_events_raw)
+     f"""SELECT count(*), count(DISTINCT session_id), (SELECT count(DISTINCT session_id) FROM {NOS})
          FROM {S}.network_events""", EQUAL),
     ("network_events: times and quantities unchanged from Bronze",
      f"""SELECT count(*), (SELECT count(*) FROM {S}.network_events) FROM {S}.network_events e JOIN {NOS} r USING (session_id)
@@ -116,7 +141,7 @@ CHECKS = [
      f"""SELECT count(*) FROM {CATALOG}.information_schema.columns
         WHERE table_schema = 'silver' AND table_name = 'network_events' AND column_name LIKE '%sim_box%'""", ["0"]),
     ("recharge_events: one row for every recharge in Bronze",
-     f"""SELECT count(*), count(DISTINCT event_id), (SELECT count(DISTINCT event_id) FROM {B}.recharge_events_raw)
+     f"""SELECT count(*), count(DISTINCT event_id), (SELECT count(DISTINCT event_id) FROM {RVMS})
          FROM {S}.recharge_events""", EQUAL),
     ("recharge_events: times, amounts and reversals are those of the newest file",
      f"""SELECT count(*), (SELECT count(*) FROM {S}.recharge_events) FROM {S}.recharge_events e JOIN {RVMS} r USING (event_id)
@@ -127,19 +152,19 @@ CHECKS = [
          AND source_state_code = state_code AND event_date = to_date(event_ts) AND amount_ngn >= 0, false)""", ["0"]),
     ("billing_records: one row for every invoice line in Bronze",
      f"""SELECT count(*), count(DISTINCT invoice_line_id),
-         (SELECT count(DISTINCT invoice_line_id) FROM {B}.brms_billing_raw) FROM {S}.billing_records""", EQUAL),
+         (SELECT count(DISTINCT invoice_line_id) FROM {BRMS}) FROM {S}.billing_records""", EQUAL),
     ("billing_records: amounts and dates unchanged from Bronze",
      f"""SELECT count(*), (SELECT count(*) FROM {S}.billing_records) FROM {S}.billing_records b JOIN {BRMS} r USING (invoice_line_id)
          WHERE b.rated_amount_ngn = cast(r.rated_amount_ngn AS DECIMAL(12,2)) AND b.rating_status <=> r.rating_status
          AND (b.rated_amount_ngn >= 0 OR b.rating_status IN ('CREDIT_NOTE', 'ADJUSTED'))
          AND string(b.billing_date) = r.billing_date""", EQUAL),
     ("billing_records: every line with a CDR belongs to a billable event of the same subscriber and service",
-     f"""SELECT count(*), (SELECT count(cdr_id) FROM {S}.billing_records) FROM {S}.billing_records b
-         JOIN {S}.network_events e USING (cdr_id)
-         WHERE e.is_billable AND e.msisdn_hash = b.msisdn_hash AND e.event_type = b.service_type""", EQUAL),
+     f"""SELECT count(*), count_if(e.is_billable AND e.msisdn_hash = b.msisdn_hash AND e.event_type = b.service_type)
+         FROM {S}.billing_records b LEFT JOIN {S}.network_events e ON e.cdr_id = b.cdr_id WHERE b.cdr_id IS NOT NULL
+         AND (e.cdr_id IS NOT NULL OR b.billing_date IN {NOS_DAYS})""", EQUAL),
     ("Q1: every billable event appears once, as billed, credited, unbilled or pending",
      f"""SELECT count(*), count(DISTINCT session_id), count_if(status IN ('BILLED', 'CREDITED', 'UNBILLED', 'PENDING')),
-         (SELECT count(DISTINCT session_id) FROM {B}.network_events_raw WHERE call_direction = 'MO')
+         (SELECT count(DISTINCT session_id) FROM {NOS} WHERE call_direction = 'MO')
          FROM {S}.billing_reconciliation""", EQUAL),
     ("Q1: every event is priced on the plan and segment its subscriber had that day",
      f"""SELECT (SELECT count(*) FROM {S}.billing_reconciliation), count(*) FROM {S}.billing_reconciliation q
@@ -147,7 +172,8 @@ CHECKS = [
          AND q.tariff_plan_id = h.plan AND q.segment = h.segment""", EQUAL),
     ("Q1: the same unbilled events are found straight from Bronze, without Silver",
      f"""SELECT count(*), count(r.session_id), count(q.session_id) FROM (SELECT session_id FROM {NOS} e
-         LEFT ANTI JOIN (SELECT cdr_id FROM {BRMS} WHERE {IS_CHARGE}) b ON e.cdr_id = b.cdr_id WHERE e.call_direction = 'MO') r
+         LEFT ANTI JOIN (SELECT cdr_id FROM {BRMS} WHERE {IS_CHARGE}) b ON e.cdr_id = b.cdr_id WHERE e.call_direction = 'MO'
+         AND to_date(e.event_date) IN {BRMS_DAYS}) r
          FULL JOIN (SELECT session_id FROM {S}.billing_reconciliation WHERE status = 'UNBILLED') q
          ON r.session_id = q.session_id""", EQUAL),
     ("Q1: missing subscriber, location or price, or more than one bill",
@@ -155,11 +181,11 @@ CHECKS = [
          AND expected_amount_ngn >= 0 AND rated_line_count <= 1, false)""", ["0"]),
     ("Q1: billed amounts more than 1 kobo from the expected price, without a correction line to explain it",
      f"SELECT count_if(abs(amount_difference_ngn) > 0.01 AND invoice_line_count = 1) FROM {S}.billing_reconciliation", ["0"]),
-    ("Q1: billed and credited totals equal the BRMS files, for lines with a CDR",
+    ("Q1: billed and credited totals equal the BRMS files, for lines whose event arrived",
      f"""SELECT sum(billed_amount_ngn) = (SELECT sum(cast(rated_amount_ngn AS DECIMAL(12,2))) FROM {BRMS}
-             WHERE cdr_id IS NOT NULL AND {IS_CHARGE}),
+             WHERE cdr_id IN (SELECT cdr_id FROM {S}.network_events) AND {IS_CHARGE}),
          sum(credited_amount_ngn) = (SELECT coalesce(-sum(cast(rated_amount_ngn AS DECIMAL(12,2))), 0) FROM {BRMS}
-             WHERE cdr_id IS NOT NULL AND rating_status = 'CREDIT_NOTE') FROM {S}.billing_reconciliation""", ["true", "true"]),
+             WHERE cdr_id IN (SELECT cdr_id FROM {S}.network_events) AND rating_status = 'CREDIT_NOTE') FROM {S}.billing_reconciliation""", ["true", "true"]),
     ("Q1: events called credited whose credit doesn't cover a real charge",
      f"""SELECT count(*) FROM {S}.billing_reconciliation WHERE status = 'CREDITED'
          AND NOT coalesce(invoice_line_count > 0 AND credited_amount_ngn >= billed_amount_ngn, false)""", ["0"]),
@@ -167,10 +193,11 @@ CHECKS = [
      f"""SELECT count(*) = count(DISTINCT msisdn_hash, event_date),
          sum(call_count) = (SELECT count(*) FROM {NOS} WHERE event_type = 'VOICE_CALL')
          FROM {S}.sim_daily_activity""", ["true", "true"]),
-    ("Q2: the SIMs flagged each day are the planted SIM boxes, every day",
+    ("Q2: the SIMs flagged each day are the planted SIM boxes, every complete day",
      f"""SELECT count_if(is_suspected_sim_box), count_if(is_suspected_sim_box AND planted), count_if(planted)
          FROM {S}.sim_daily_activity LEFT JOIN (SELECT msisdn_hash, to_date(event_date) AS event_date,
-         bool_or(boolean(is_sim_box)) AS planted FROM {NOS} GROUP BY 1, 2) USING (msisdn_hash, event_date)""", EQUAL),
+         bool_or(boolean(is_sim_box)) AS planted FROM {NOS} GROUP BY 1, 2) USING (msisdn_hash, event_date)
+         WHERE event_date IN {NOS_DAYS}""", EQUAL),
     ("Q2: SIMs whose main location isn't one with the most outgoing calls that day",
      f"""WITH places AS (SELECT msisdn_hash, event_date, state_code, lga, rank() OVER (PARTITION BY msisdn_hash, event_date
              ORDER BY count(*) DESC) AS r FROM {S}.network_events WHERE event_type = 'VOICE_CALL' AND is_billable GROUP BY 1, 2, 3, 4)
@@ -178,22 +205,25 @@ CHECKS = [
          AND a.event_date = p.event_date AND r = 1 AND main_state_code = state_code AND main_lga = lga
          WHERE outgoing_call_count > 0 AND r IS NULL""", ["0"]),
     ("Q2: impact is 42 naira for each outgoing minute of a planted SIM box in Bronze",
-     f"""SELECT (SELECT sum(revenue_impact_ngn) FROM {S}.sim_daily_activity),
+     f"""SELECT (SELECT sum(revenue_impact_ngn) FROM {S}.sim_daily_activity WHERE event_date IN {NOS_DAYS}),
          (SELECT cast(sum(int(e.duration_seconds)) * 42 / 60 AS DECIMAL(22,2)) FROM {NOS} e
-         WHERE boolean(e.is_sim_box) AND e.event_type = 'VOICE_CALL' AND e.call_direction = 'MO')""", EQUAL),
+         WHERE boolean(e.is_sim_box) AND e.event_type = 'VOICE_CALL' AND e.call_direction = 'MO'
+         AND to_date(e.event_date) IN {NOS_DAYS})""", EQUAL),
     ("Q3: one row per activation",
      f"""SELECT count(*), count(DISTINCT activation_id), (SELECT count(*) FROM {S}.sim_activations) FROM {S}.sim_dormancy""", EQUAL),
-    ("Q3: judgeable SIMs whose 30 days are not over, and others that should have been judged",
-     f"""SELECT count_if(is_judgeable AND window_end_date > last_day), count_if(NOT is_judgeable AND window_end_date <= last_day)
-         FROM {S}.sim_dormancy CROSS JOIN (SELECT max(event_date) AS last_day FROM {S}.network_events)""", ["0", "0"]),
+    ("Q3: judgeable SIMs without 31 complete days of data, and others that should have been judged",
+     f"""SELECT count_if(is_judgeable AND days < 31), count_if(NOT is_judgeable AND days = 31) FROM
+         (SELECT activation_id, any_value(is_judgeable) AS is_judgeable, count(period_date) AS days FROM {S}.sim_dormancy
+         LEFT JOIN {NOS_DAYS} ON period_date BETWEEN activation_date AND window_end_date GROUP BY 1)""", ["0", "0"]),
     ("Q3: the same dormant SIMs are found straight from Bronze, without Silver",
      f"""SELECT count(*), count(b.id), count(q.id) FROM
          (SELECT a.Name AS id FROM {CRM_ACTIVATIONS} a
-          JOIN (SELECT DISTINCT Name, msisdn_hash FROM {B}.crm_subscribers_raw) s ON a.Subscriber_ID__c = s.Name
+          JOIN (SELECT DISTINCT Name, msisdn_hash FROM {usable("crm_subscribers_raw")}) s ON a.Subscriber_ID__c = s.Name
           LEFT ANTI JOIN (SELECT msisdn_hash, event_date FROM {NOS} WHERE call_direction = 'MO') e
           ON e.msisdn_hash = s.msisdn_hash
           AND datediff(e.event_date, substr(a.Activation_Timestamp__c, 1, 10)) BETWEEN 0 AND 30
-          WHERE date_add(substr(a.Activation_Timestamp__c, 1, 10), 30) <= (SELECT max(event_date) FROM {B}.network_events_raw)) b
+          WHERE a.Name IN (SELECT Name FROM {CRM_ACTIVATIONS} JOIN {NOS_DAYS} ON datediff(period_date,
+              substr(Activation_Timestamp__c, 1, 10)) BETWEEN 0 AND 30 GROUP BY 1 HAVING count(*) = 31)) b
          FULL JOIN (SELECT activation_id AS id FROM {S}.sim_dormancy WHERE is_judgeable AND is_dormant) q ON b.id = q.id""",
      EQUAL),
     ("Q3: missing subscriber, dealer, window or commission",
@@ -212,8 +242,8 @@ CHECKS = [
      f"""SELECT count(*), count(DISTINCT dealer_id), (SELECT count(*) FROM {latest_crm("crm_dealers_raw")})
          FROM {S}.dealers WHERE is_current""", EQUAL),
     ("dealers: every row of every CRM snapshot matches exactly one version valid that day",
-     f"""SELECT count(*) = (SELECT count(*) FROM {B}.crm_dealers_raw), count(DISTINCT r.Name, r._source_file_name) = count(*)
-         FROM {B}.crm_dealers_raw r JOIN {S}.dealers d ON r.Name = d.dealer_id
+     f"""SELECT count(*) = (SELECT count(*) FROM {usable("crm_dealers_raw")}), count(DISTINCT r.Name, r._source_file_name) = count(*)
+         FROM {usable("crm_dealers_raw")} r JOIN {S}.dealers d ON r.Name = d.dealer_id
          AND to_date(regexp_extract(r._source_file_name, '([0-9]{{8}})', 1), 'yyyyMMdd') >= d.valid_from
          AND (d.valid_to IS NULL OR to_date(regexp_extract(r._source_file_name, '([0-9]{{8}})', 1), 'yyyyMMdd') < d.valid_to)
          AND r.Commission_Tier__c <=> d.commission_tier AND double(r.Commission_Rate__c) <=> double(d.commission_rate)
@@ -304,14 +334,15 @@ def run_checks(checks):
     warehouse = None if IN_DATABRICKS else cli("warehouses", "list", "-o", "json")[0]["id"]
     with ThreadPoolExecutor(4) as pool:
         results = list(pool.map(lambda check: ask(warehouse, check[1]), checks))
-    failed = 0
+    failed = []
     for (name, _, expected), got in zip(checks, results):
         ok = len(set(got)) == 1 and got[0] not in (None, "0") if expected is EQUAL else got == expected
-        failed += not ok
+        if not ok:
+            failed.append(name)
         print(f"{'PASS' if ok else 'FAIL'}  {name}: {', '.join(map(str, got))}" + ("" if ok else f"  (expected {expected if expected is EQUAL else ', '.join(expected)})"))
-    print(f"{len(checks) - failed} passed, {failed} failed")
-    if failed:  # no sys.exit(0): Databricks can report that as a failed task
-        sys.exit(1)
+    print(f"{len(checks) - len(failed)} passed, {len(failed)} failed")
+    if failed:  # the message is what the job page shows. No sys.exit(0): Databricks can report that as a failed task
+        sys.exit(f"{len(failed)} of {len(checks)} checks failed. First: {failed[0]}")
 
 
 if __name__ == "__main__":

@@ -4,7 +4,7 @@
 #   databricks bundle deploy -t dev
 #   databricks bundle run kaelo_daily -t dev
 #
-# There is no schedule yet: the job runs only when it is started.
+# kaelo_daily runs only when it is started. The schedule of kaelo_readiness is paused.
 bundle:
   name: kaelo
 
@@ -21,6 +21,12 @@ variables:
   name_suffix:
     description: Tells the production pipelines and job apart from dev by name.
     default: ""
+  days_behind:
+    description: 0 for a live network. This project's data is from early 2026, so its clock runs late.
+    default: "315"
+  schedule_status:
+    description: UNPAUSED lets kaelo_readiness run every morning by itself.
+    default: PAUSED
 
 resources:
   volumes:
@@ -85,6 +91,8 @@ resources:
       name: kaelo_daily${var.name_suffix}
       max_concurrent_runs: 1
       timeout_seconds: 7200
+      email_notifications:
+        on_failure: ["${workspace.current_user.userName}"]   # whoever deploys, so no address is written here
       parameters:
         - name: catalog   # read by the two check tasks
           default: ${var.catalog}
@@ -119,6 +127,34 @@ resources:
           spark_python_task:
             python_file: src/gold/check_gold.py
             parameters: ["--catalog", "{{job.parameters.catalog}}"]
+
+    # Separate from kaelo_daily on purpose: it must also notice a night when that job never started.
+    kaelo_readiness:
+      name: kaelo_readiness${var.name_suffix}
+      max_concurrent_runs: 1
+      timeout_seconds: 1800
+      schedule:
+        quartz_cron_expression: "0 0 5 * * ?"
+        timezone_id: Africa/Lagos
+        pause_status: ${var.schedule_status}
+      email_notifications:
+        on_failure: ["${workspace.current_user.userName}"]
+      parameters:
+        - name: catalog
+          default: ${var.catalog}
+        - name: days_behind
+          default: ${var.days_behind}
+      environments:
+        - environment_key: checks
+          spec:
+            environment_version: "4"
+      tasks:
+        - task_key: readiness
+          environment_key: checks
+          disable_auto_optimization: true
+          spark_python_task:
+            python_file: src/gold/check_readiness.py
+            parameters: ["--catalog", "{{job.parameters.catalog}}", "--days-behind", "{{job.parameters.days_behind}}"]
 
 targets:
   dev:
