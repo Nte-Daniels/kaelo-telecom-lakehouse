@@ -1,36 +1,32 @@
 """
-Exports CRM data (subscribers, dealers, SIM activations) from Salesforce
-to JSON files, uploaded to the Bronze Volume landing zone. Matches the
-brief's stated CRM pattern: full daily extract.
+Exports dealers, subscribers and SIM activations from Salesforce as full daily
+snapshots, as the brief describes. Each object has its own folder, so each
+Bronze table reads only its own files.
 
-Each object writes into its own subfolder (crm/dealers/, crm/subscribers/,
-crm/activations/) rather than a shared flat crm/ folder — this gives each
-object its own clean Auto Loader ingestion boundary in the Bronze DLT
-pipeline, instead of three streams all scanning one shared directory
-with filename-based filtering.
+  python src/ingestion/export_crm.py                     snapshot dated yesterday (the state at close of day)
+  python src/ingestion/export_crm.py --date 2026-02-10   the same current data with another snapshot date
+
+Salesforce only returns its current state, so there is no recheck of earlier days.
 """
-import os
-import subprocess
 import json
-import argparse
-from datetime import date, datetime
+import os
+import sys
+
 from dotenv import load_dotenv
 from simple_salesforce import Salesforce
 
-load_dotenv()
+from landing import ExportError, Extract, run
 
-import sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "data_generation"))
 from generate_all import get_salesforce_jwt_token
 
-VOLUME_CRM_ROOT = "dbfs:/Volumes/kaelo_dev/bronze/raw_landing/crm"
-LOCAL_TMP_DIR = "src/data_generation/output/crm_tmp"
+load_dotenv()
 
-# label -> (Salesforce object name, Volume subfolder name)
+# label (also the folder) -> Salesforce object
 OBJECTS = {
-    "dealers": ("NC_Dealer__c", "dealers"),
-    "subscribers": ("NC_Subscriber__c", "subscribers"),
-    "activations": ("NC_SIM_Activation__c", "activations"),
+    "dealers": "NC_Dealer__c",
+    "subscribers": "NC_Subscriber__c",
+    "activations": "NC_SIM_Activation__c",
 }
 
 # Explicit field lists — Salesforce's FIELDS(ALL) shorthand requires a
@@ -56,64 +52,23 @@ FIELD_MAPS = {
 }
 
 
-def export_object(sf, object_label: str, object_name: str, subfolder: str, target_date: date) -> bool:
-    fields = ", ".join(FIELD_MAPS[object_name])
-    result = sf.query(f"SELECT {fields} FROM {object_name}")
-    all_records = list(result["records"])
-    while not result.get("done", True):
-        result = sf.query_more(result["nextRecordsUrl"], True)
-        all_records.extend(result["records"])
-
-    if not all_records:
-        print(f"No {object_label} found — skipping")
-        return False
-
-    for r in all_records:
-        r.pop("attributes", None)
-
-    os.makedirs(LOCAL_TMP_DIR, exist_ok=True)
-    filename = f"crm_{object_label}_{target_date.strftime('%Y%m%d')}.json"
-    local_path = os.path.join(LOCAL_TMP_DIR, filename)
-
-    with open(local_path, "w") as f:
-        for r in all_records:
-            f.write(json.dumps(r, default=str) + "\n")
-
-    remote_path = f"{VOLUME_CRM_ROOT}/{subfolder}/{filename}"
-    upload = subprocess.run(
-        ["databricks", "fs", "cp", local_path, remote_path],
-        capture_output=True, text=True,
-    )
-    os.remove(local_path)
-
-    if upload.returncode != 0:
-        print(f"FAILED to export {filename}: {upload.stderr.strip()}")
-        return False
-
-    print(f"Exported {filename} ({len(all_records)} records) -> {subfolder}/")
-    return True
+def fetch_object(sf, object_name):
+    result = sf.query_all(f"SELECT {', '.join(FIELD_MAPS[object_name])} FROM {object_name} ORDER BY Name")
+    records = result["records"]
+    # A partial list would look like dealers and subscribers leaving.
+    if len(records) != result["totalSize"]:
+        raise ExportError(f"{object_name}: received {len(records)} of {result['totalSize']} records")
+    return [{k: v for k, v in r.items() if k != "attributes"} for r in records]
 
 
-def export_crm_for_date(target_date: date) -> int:
-    access_token, instance_url = get_salesforce_jwt_token()
-    sf = Salesforce(instance_url=instance_url, session_id=access_token)
-
-    success_count = 0
-    for label, (obj_name, subfolder) in OBJECTS.items():
-        if export_object(sf, label, obj_name, subfolder, target_date):
-            success_count += 1
-    return success_count
+def extract_day(day):
+    token, instance_url = get_salesforce_jwt_token()
+    sf = Salesforce(instance_url=instance_url, session_id=token)
+    # All three are read before any is sent, so one failure sends none of them.
+    return [[Extract(f"crm_{label}", f"crm/{label}", f"crm_{label}_{day:%Y%m%d}", "json",
+                     [json.dumps(r, default=str) for r in fetch_object(sf, object_name)])]
+            for label, object_name in OBJECTS.items()]
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--date", type=str, default=None,
-                         help="Target date (YYYY-MM-DD). Defaults to today.")
-    args = parser.parse_args()
-
-    target_date = (
-        datetime.strptime(args.date, "%Y-%m-%d").date()
-        if args.date else date.today()
-    )
-    result = export_crm_for_date(target_date)
-    print(f"CRM export complete: {result}/3 objects exported")
+    run(extract_day, "Export CRM snapshots", lookback=0)
