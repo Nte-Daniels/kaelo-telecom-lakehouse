@@ -6,7 +6,8 @@ Adds credit notes, a correction and a tax line to the billing file of 12 Februar
   python src/data_generation/add_billing_corrections.py --load   add them to the local BRMS file
   python src/data_generation/add_billing_corrections.py --undo   take them out again
 
-Loading twice changes nothing. Afterwards send the file again:
+Loading twice changes nothing. Afterwards deliver the file and send it again:
+  python src/data_generation/brms_dropoff.py
   python src/ingestion/export_brms.py --date 2026-02-12
 """
 import argparse

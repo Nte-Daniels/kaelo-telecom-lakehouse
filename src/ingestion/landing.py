@@ -20,6 +20,10 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 
+from dotenv import load_dotenv
+
+load_dotenv()  # here, so that all four exports see the same settings
+
 CATALOG = os.getenv("KAELO_CATALOG", "kaelo_dev")
 LANDING_ROOT = f"dbfs:/Volumes/{CATALOG}/bronze/raw_landing"
 LAGOS = timezone(timedelta(hours=1))  # WAT has no daylight saving
@@ -57,9 +61,22 @@ def databricks(*args):
     return done.stdout
 
 
+def brms_drop_folder():
+    """Where the billing system leaves its files. Each environment has its own unless BRMS_DROP_FOLDER names another."""
+    return os.getenv("BRMS_DROP_FOLDER") or f"dbfs:/Volumes/{CATALOG}/bronze/brms_dropoff"
+
+
+def days_behind():
+    """0 for a live network. This project's data is from early 2026, so its clock runs a fixed number of days late."""
+    value = os.getenv("KAELO_DAYS_BEHIND") or "0"
+    if not value.isdigit():
+        raise ExportError(f"KAELO_DAYS_BEHIND must be a whole number of days, not {value!r}")
+    return int(value)
+
+
 def yesterday(now=None):
-    """The last complete day in Lagos. The run starts at 02:00, so today has barely begun."""
-    return (now or datetime.now(timezone.utc)).astimezone(LAGOS).date() - timedelta(days=1)
+    """The last complete day in Lagos. The run starts at 02:20, so today has barely begun."""
+    return (now or datetime.now(timezone.utc)).astimezone(LAGOS).date() - timedelta(days=1 + days_behind())
 
 
 def landed_checksums(source, day):
@@ -166,6 +183,8 @@ def run(extract_day, description, lookback=LOOKBACK_DAYS, changed_days=None):
         days, rechecks = [args.date], set()
     else:
         days = [yesterday() - timedelta(days=n) for n in range(lookback, -1, -1)]
+        if days_behind():
+            print(f"Working {days_behind()} days behind: yesterday is {days[-1]}")
         rechecks = set(days[:-1])
 
     failed = 0

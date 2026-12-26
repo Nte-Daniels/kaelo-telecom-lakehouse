@@ -4,11 +4,14 @@ Adds one day of source data after the backfill, the way a live network would.
   python src/data_generation/simulate_day.py --date 2026-02-11          generate and check, load nothing
   python src/data_generation/simulate_day.py --date 2026-02-11 --load   then load it into Neon, Salesforce and BRMS
 
+  python src/data_generation/simulate_day.py --load                     every day missing up to yesterday (nightly run)
+
 Run the days in order. On top of ordinary traffic, some days carry planted cases:
   11 February  a dormant SIM of a fraudulent dealer gets a top-up dated 20 January
   12 February  that top-up is reversed, one customer changes plan, and one number passes to a new customer
   13 February  an ordinary SIM in Kano starts working as a SIM box
 Loading a day twice changes nothing. Afterwards run the exports with --date.
+The nightly run follows KAELO_DAYS_BEHIND, and catches up by itself after a missed night.
 """
 import argparse
 import os
@@ -21,7 +24,12 @@ import psycopg2
 from simple_salesforce import Salesforce
 
 import generate_all as g
+from brms_dropoff import deliver
 from validate_generator import voice_days
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "ingestion"))
+from landing import yesterday
+from neon import fetch
 
 FIRST_DAY, CHANGE_DAY, NEW_BOX_DAY = date(2026, 2, 11), date(2026, 2, 12), date(2026, 2, 13)
 
@@ -32,6 +40,9 @@ NEW_CUSTOMER = {"Name": "SUB001021", "Tariff_Plan_ID__c": "TP004", "Subscriber_S
 TOPPED_UP_DORMANT = "SUB000445"                         # activated 1 January by DLR0007, never used
 TOP_UP_AT = datetime(2026, 1, 20, 14, 5, 0)
 NEW_SIM_BOX = "SUB000043"                               # prepaid, in use since 2022
+
+NEON_STOP_MB = 450   # the free plan ends at 512MB; a day adds about 5MB
+MAX_CATCH_UP = 7     # more missing days than this means a wrong setting, not a missed night
 
 
 def crm_on(day):
@@ -143,22 +154,43 @@ def load_crm_changes(subscribers):
     print("CRM: plan changed, one customer left, one joined")
 
 
+def missing_days():
+    last = fetch("SELECT max(event_date) AS day FROM ncon_nos.network_events")[0]["day"]
+    days = [last + timedelta(days=n) for n in range(1, (yesterday() - last).days + 1)]
+    if len(days) > MAX_CATCH_UP:
+        sys.exit(f"{len(days)} days are missing between {last} and {yesterday()}. Is KAELO_DAYS_BEHIND set correctly?")
+    print(f"Sources end on {last}, yesterday is {yesterday()}: {len(days)} days to add")
+    return days
+
+
+def load(day, d):
+    size = fetch("SELECT pg_database_size(current_database()) / 1048576 AS mb")[0]["mb"]
+    if size >= NEON_STOP_MB:
+        sys.exit(f"Neon holds {size}MB and the simulator stops at {NEON_STOP_MB}MB. Nothing loaded for {day}.")
+    # Bills first. Neon takes the whole day or nothing, and missing_days() looks at Neon, so a
+    # failure at any point leaves the day on the list and the next run repeats it.
+    g.write_billing_files(d.bills)
+    deliver(day)
+    g.push_to_neon(d.network, d.recharges)
+    if day in (FIRST_DAY, CHANGE_DAY):
+        load_top_up(day, d.subscribers)
+    if day == CHANGE_DAY:
+        load_crm_changes(d.subscribers)
+
+
 if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(description="Add one day of source data after the backfill")
-    parser.add_argument("--date", type=date.fromisoformat, required=True)
+    parser.add_argument("--date", type=date.fromisoformat,
+                        help="one day. Default: every day missing up to yesterday")
     parser.add_argument("--load", action="store_true", help="load the day into the sources after checking it")
     args = parser.parse_args()
-    if args.date <= g.END_DATE:
+    if args.date and args.date <= g.END_DATE:
         parser.error(f"the backfill already covers days up to {g.END_DATE}")
 
-    data = generate(args.date)
-    if not check(args.date, data):
-        sys.exit("Checks failed: nothing loaded")
-    if args.load:
-        g.push_to_neon(data.network, data.recharges)
-        g.write_billing_files(data.bills)
-        if args.date in (FIRST_DAY, CHANGE_DAY):
-            load_top_up(args.date, data.subscribers)
-        if args.date == CHANGE_DAY:
-            load_crm_changes(data.subscribers)
+    for day in [args.date] if args.date else missing_days():
+        data = generate(day)
+        if not check(day, data):
+            sys.exit(f"Checks failed: nothing loaded for {day}")
+        if args.load:
+            load(day, data)

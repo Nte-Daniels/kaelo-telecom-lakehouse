@@ -1,6 +1,6 @@
 # Daily run, alerts and deployment
 
-Status: approved on 26 December 2026. Steps 1 and 2 are done.
+Status: approved on 26 December 2026. Steps 1 to 3 are done.
 
 The brief asks for a run between 02:00 and 06:00 Lagos time, an immediate alert on failure, and Databricks Asset Bundles with
 GitHub Actions. Today every step is started by hand from a laptop.
@@ -58,8 +58,11 @@ The data ends on 13 February 2026, so a real nightly run would find nothing and 
 exports treat the data as if it were running that many days late. With 315, the run of 27 December 2026 processes
 14 February, and each night the next day. A real company would leave it at 0.
 
-- `simulate_day.py` makes that day's data first. It is a separate step, so it can be removed without touching the pipeline.
-- BRMS files live on the laptop, so GitHub can't see them. They move to a Volume that plays the part of the billing drop folder.
+- `simulate_day.py --load` makes that day's data first, and any day a missed night left out. It is a separate step, so it can be
+  removed without touching the pipeline. More than 7 missing days stops it, because that means a wrong setting.
+- BRMS files lived on the laptop, where GitHub can't see them. They now arrive in the Volume `bronze.brms_dropoff`, which plays the
+  part of the billing server. Each environment has its own. Neon and Salesforce are shared, so when dev needs days that only
+  production's simulator made, `BRMS_DROP_FOLDER` lets it read production's folder; otherwise those days would look unbilled.
 - Neon grows by about 5MB a day and has 297MB left: about 59 nights. The simulator stops with an error at 450MB, before the limit.
 
 ## Secrets (entered by Daniel, never in chat or the repo)
@@ -70,7 +73,7 @@ exports treat the data as if it were running that many days late. With 315, the 
 1. Catalog as a setting, with dev unchanged and every check still passing (done)
 2. `databricks.yml` for dev, linked to the existing pipelines; checks that run inside Databricks (done: a failed Silver
    check stops Gold)
-3. The BRMS drop folder and `KAELO_DAYS_BEHIND`
+3. The BRMS drop folder and `KAELO_DAYS_BEHIND` (done)
 4. `kaelo_readiness` and the alerts, each tested by a failure. A held file must raise an alert without stopping the run: today
    it fails the Silver checks, and so stops Gold
 5. Tests on every push

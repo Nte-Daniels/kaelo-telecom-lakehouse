@@ -23,6 +23,17 @@ variables:
     default: ""
 
 resources:
+  volumes:
+    # Stands in for the server where the billing system leaves its daily files.
+    # export_brms.py collects them from here; no pipeline reads this folder.
+    brms_dropoff:
+      name: brms_dropoff
+      catalog_name: ${var.catalog}
+      schema_name: bronze
+      volume_type: MANAGED
+      lifecycle:
+        prevent_destroy: true   # it holds the only copy of the source files
+
   pipelines:
     bronze:
       name: kaelo_bronze_pipeline${var.name_suffix}

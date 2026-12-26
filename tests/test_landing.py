@@ -50,6 +50,9 @@ def hours(counts):
 class LandingTest(unittest.TestCase):
     def setUp(self):
         self.volume = FakeVolume()
+        settings = mock.patch.dict(os.environ, {"KAELO_DAYS_BEHIND": "", "BRMS_DROP_FOLDER": ""})  # not this machine's .env
+        settings.start()
+        self.addCleanup(settings.stop)
         self.clock = datetime(2026, 2, 11, 1, 0, tzinfo=timezone.utc)
         clock = mock.Mock(wraps=datetime)
         clock.now.side_effect = self.tick
@@ -151,6 +154,33 @@ class LandingTest(unittest.TestCase):
     def test_yesterday_uses_lagos_time(self):
         # 23:30 UTC on the 10th is already 00:30 on the 11th in Lagos
         self.assertEqual(landing.yesterday(datetime(2026, 2, 10, 23, 30, tzinfo=timezone.utc)), DAY)
+
+    def test_days_behind_moves_the_whole_window(self):
+        seen = []
+        with mock.patch.dict(os.environ, {"KAELO_DAYS_BEHIND": "315"}):
+            now = datetime(2026, 12, 27, 1, 20, tzinfo=timezone.utc)  # 02:20 in Lagos
+            self.assertEqual(landing.yesterday(now), date(2026, 2, 14))
+            self.clock = now
+            self.run_export(lambda day: seen.append(day) or [hours([1])])
+        self.assertEqual(seen, [date(2026, 2, d) for d in (11, 12, 13, 14)])
+
+    def test_wrong_days_behind_stops_the_run(self):
+        for value in ("-3", "315 days", "1.5"):
+            with mock.patch.dict(os.environ, {"KAELO_DAYS_BEHIND": value}), self.assertRaises(ExportError):
+                landing.yesterday()
+
+    def test_billing_file_is_collected_from_the_drop_folder(self):
+        import export_brms
+        with mock.patch.object(export_brms, "databricks", self.volume):
+            self.assertEqual(export_brms.extract_day(DAY)[0][0].lines, [])  # not delivered yet
+            self.volume.files[f"{landing.brms_drop_folder()}/brms_billing_20260210.txt"] = "id|ngn\na|1\nb|2\n"
+            bills = export_brms.extract_day(DAY)[0][0]
+        self.assertEqual((bills.header, bills.lines), ("id|ngn", ["a|1", "b|2"]))
+
+    def test_unreadable_drop_folder_is_an_error_not_an_empty_day(self):
+        import export_brms
+        with mock.patch.object(export_brms, "databricks", side_effect=ExportError("no permission")):
+            self.assertEqual(self.run_export(export_brms.extract_day), 1)
 
     def test_partial_salesforce_result_is_refused(self):
         from export_crm import fetch_object
