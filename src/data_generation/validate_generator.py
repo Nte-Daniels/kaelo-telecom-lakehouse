@@ -242,8 +242,8 @@ def _(d):
     a["activated"] = pd.to_datetime(a["Activation_Timestamp__c"].str[:10])
     # Too new to judge: the 30 days must be fully covered by the data
     a = a[a["activated"] + pd.Timedelta(days=g.DORMANCY_DAYS) <= pd.Timestamp(g.END_DATE)]
-    events = pd.concat([d.nos[["msisdn_hash", "event_date"]],
-                        d.rvms[["msisdn_hash", "event_date"]]]).drop_duplicates()
+    # Use means a call made, an SMS sent or data used. Incoming calls and top-ups don't count.
+    events = d.nos.loc[d.nos["call_direction"] == "MO", ["msisdn_hash", "event_date"]].drop_duplicates()
     m = a.merge(events, on="msisdn_hash")
     days = (pd.to_datetime(m["event_date"]) - m["activated"]).dt.days
     a["dormant"] = ~a["Name"].isin(m.loc[days.between(0, g.DORMANCY_DAYS), "Name"])

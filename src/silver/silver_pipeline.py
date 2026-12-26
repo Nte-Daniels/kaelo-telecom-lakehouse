@@ -539,7 +539,7 @@ MIN_INCOMING_SHARE = 0.05
 MAX_GAP_SECONDS = 60
 MIN_CLUSTERED_SHARE = 0.80
 MAX_ACTIVE_HOURS = 20
-LOSS_PER_CALL_NGN = 50 - 8  # international rate minus the local rate actually paid
+LOSS_PER_MINUTE_NGN = 50 - 8  # international rate minus the local rate actually paid
 
 
 @dp.materialized_view(
@@ -564,6 +564,7 @@ def sim_daily_activity():
                 max_("subscriber_id").alias("subscriber_id"),
                 count("*").alias("call_count"),
                 expr("count_if(call_direction = 'MO')").alias("outgoing_call_count"),
+                expr("coalesce(sum(duration_seconds) FILTER (WHERE call_direction = 'MO'), 0)").alias("outgoing_seconds"),
                 expr("count_if(call_direction = 'MT') / count(*)").alias("incoming_share"),
                 expr(f"count_if(gap_seconds BETWEEN 0 AND {MAX_GAP_SECONDS}) / count(*)").alias("clustered_share"),
                 expr("count(DISTINCT hour(event_start_ts))").alias("active_hours"),
@@ -573,9 +574,9 @@ def sim_daily_activity():
             .withColumn("is_clustered", expr(f"clustered_share >= {MIN_CLUSTERED_SHARE}"))
             .withColumn("is_always_on", expr(f"active_hours > {MAX_ACTIVE_HOURS}"))
             .withColumn("is_suspected_sim_box", expr("is_high_volume AND is_low_incoming AND is_clustered AND is_always_on"))
-            # Outgoing calls only: incoming calls are not bypassed traffic.
+            # Outgoing calls only: incoming calls are not bypassed traffic. Charged by the second.
             .withColumn("revenue_impact_ngn", expr(
-                f"CAST(CASE WHEN is_suspected_sim_box THEN outgoing_call_count * {LOSS_PER_CALL_NGN} ELSE 0 END AS DECIMAL(12,2))"
+                f"CAST(CASE WHEN is_suspected_sim_box THEN outgoing_seconds * {LOSS_PER_MINUTE_NGN} / 60 ELSE 0 END AS DECIMAL(12,2))"
             ))
     )
 
@@ -613,17 +614,20 @@ def sim_dormancy():
     network = spark.read.table("network_events")
     recharges = spark.read.table("recharge_events")
 
-    # Days with all 24 NOS hours and the RVMS file. A SIM that was only topped up
-    # would look dormant if that day's top-ups were missing.
+    # Days with all 24 NOS hours. A missing hour could hold a SIM's only call.
     complete_days = spark.read.table("landing_audit").where("status = 'ACCEPTED'").groupBy("period_date").agg(
-        expr("count_if(source = 'nos')").alias("nos_hours"), expr("count_if(source = 'rvms')").alias("rvms_files")
-    ).where("nos_hours = 24 AND rvms_files = 1").select("period_date")
+        expr("count_if(source = 'nos')").alias("nos_hours")
+    ).where("nos_hours = 24").select("period_date")
 
-    # Any sign of life counts: calls, texts and data in either direction, or a top-up.
-    activity = network.select("subscriber_id", "event_date").unionByName(
-        # A reversed top-up is not use. Otherwise a dealer could top up a dormant SIM and take it back.
-        recharges.where("NOT is_reversed").select("subscriber_id", "event_date")
-    ).groupBy("subscriber_id", "event_date").agg(count("*").alias("events"))
+    # The brief's rule: a SIM is used when it makes a call, sends an SMS or uses data.
+    # Incoming calls and top-ups are only counted, not treated as use: a dealer can
+    # ring or top up a SIM to make it look alive. An event with no direction counts
+    # as use, because missing data must not count against a dealer.
+    activity = network.select(
+        "subscriber_id", "event_date", expr("CASE WHEN call_direction <=> 'MT' THEN 'incoming' ELSE 'used' END").alias("kind")
+    ).unionByName(
+        recharges.where("NOT is_reversed").select("subscriber_id", "event_date", expr("'top_up'").alias("kind"))
+    ).groupBy("subscriber_id", "event_date", "kind").agg(count("*").alias("events"))
 
     # From the history, so a SIM whose number was later reassigned still counts as known.
     known = spark.read.table("subscriber_history").select("subscriber_id", expr("true").alias("is_known")).distinct()
@@ -638,7 +642,12 @@ def sim_dormancy():
             .join(activity, "subscriber_id")
             .where("event_date BETWEEN activation_date AND window_end_date")
             .groupBy("activation_id")
-            .agg(sum_("events").alias("events_in_window"), expr("min(event_date)").alias("first_activity_date"))
+            .agg(
+                expr("sum(events) FILTER (WHERE kind = 'used')").alias("events_in_window"),
+                expr("min(event_date) FILTER (WHERE kind = 'used')").alias("first_activity_date"),
+                expr("sum(events) FILTER (WHERE kind = 'incoming')").alias("incoming_in_window"),
+                expr("sum(events) FILTER (WHERE kind = 'top_up')").alias("top_ups_in_window"),
+            )
     )
     covered = (
         activations.select("activation_id", "activation_date", "window_end_date")
@@ -666,6 +675,8 @@ def sim_dormancy():
                 "is_dormant",
                 expr("coalesce(events_in_window, 0)").alias("events_in_window"),
                 "first_activity_date",
+                expr("coalesce(incoming_in_window, 0)").alias("incoming_in_window"),
+                expr("coalesce(top_ups_in_window, 0)").alias("top_ups_in_window"),
                 "commission_ngn",
                 "_source_file_name",
             )

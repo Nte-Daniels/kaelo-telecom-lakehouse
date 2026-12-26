@@ -71,8 +71,8 @@ its old calls to the new owner. `subscribers` still holds the current record onl
 **Known limit:** if one snapshot holds two owners of a number, the latest activation wins for the whole period before it.
 
 ### Recharges
-The last state of each recharge wins. A `DELETE` keeps its row with `is_reversed = true`, but doesn't count as SIM use:
-otherwise a dealer could top up a dormant SIM and take the money back.
+The last state of each recharge wins. A `DELETE` keeps its row with `is_reversed = true`, so reversed money is never
+counted as a top-up.
 
 ### Dealers (SCD2)
 `create_auto_cdc_from_snapshot_flow` compares each full CRM snapshot with the one before it and writes the versions.
@@ -132,13 +132,15 @@ Voice calls only. One column per signal, plus a combined flag, so an analyst can
 Rows are per hashed number, not per subscriber: SIMs missing from CRM would otherwise share one NULL subscriber.
 Clustering is measured within each day.
 
-Impact = outgoing (MO) calls × (₦50 − ₦8). The brief says "calls"; incoming calls aren't bypassed traffic.
+Impact = outgoing (MO) minutes × (₦50 − ₦8). Both rates are per minute in the brief, and calls are charged by the second,
+as in Q1. Incoming calls aren't bypassed traffic.
 
 ### Q3: `sim_dormancy`
-- `is_judgeable`: all 24 NOS hours and the RVMS file were accepted for every day from activation to 30 days after it, and
-  the subscriber is known.
-- `is_dormant`: no NOS event, and no RVMS recharge that wasn't reversed, from the activation date to 30 days after it. NULL when that can't be known yet:
-  missing data must not count against a dealer.
+- `is_judgeable`: all 24 NOS hours were accepted for every day from activation to 30 days after it, and the subscriber is known.
+- `is_dormant`: no call made, SMS sent or data used from the activation date to 30 days after it (brief, 5.3). NULL when that
+  can't be known yet: missing data must not count against a dealer.
+- Incoming calls and top-ups don't count as use, because a dealer can ring or top up a SIM to make it look alive. They are
+  kept in `incoming_in_window` and `top_ups_in_window`, so an investigator can see them.
 - The commission comes from the activation. Gold adds the dealer's details from the version valid on that date.
 
 Gold then flags dealers with more than 30% of their judgeable SIMs dormant.
@@ -149,7 +151,8 @@ Same policy as Bronze: drop only when the key is missing, otherwise keep and fla
 - Row counts are checked from Bronze to Silver, so any lost row is noticed.
 
 ## Acceptance: Silver must reproduce these
-From `validate_generator.py` on the current data. Matching them proves the pipeline end to end.
+From `validate_generator.py` on the data up to 10 February. Matching them proves the pipeline end to end.
+`add_dormancy_cases.py` later added one network event and one recharge, so `check_silver.py` expects one more of each.
 
 | Measure | Expected |
 |---|---|
@@ -159,7 +162,7 @@ From `validate_generator.py` on the current data. Matching them proves the pipel
 | Unbilled events | 28,523 (8.02%) |
 | Q1 leakage | ₦1,851,427 |
 | SIMs over 200 calls / flagged as SIM boxes | 8 / 5, on all 41 days |
-| Q2 impact | ₦2,096,724 (49,922 outgoing calls) |
+| Q2 impact | ₦1,920,602.60 (49,922 outgoing calls) |
 | Judgeable activations | 400 of 500 |
 | Dealers flagged / commission exposure | 15 / ₦49,853 |
 
@@ -181,6 +184,7 @@ Each step is checked against the table above before the next one starts.
 ## Decisions (all taken as recommended)
 1. **Subscriber history.** First decided to keep only the current record. Replaced on 26 December 2026 by
    `subscriber_history`, so that plan changes and reassigned numbers are priced correctly.
-2. **Q2 impact on outgoing calls only.** Recommended. Counting all 50,949 calls would give ₦2,139,858.
+2. **Q2 impact on outgoing calls only.** First priced per call; changed to per minute on 26 December 2026, after checking
+   the full brief.
 3. **Date of the CRM snapshot.** Recommended: export with `--date 2026-02-10`, the last day of data, instead of today.
    B12's second snapshot then follows it naturally.

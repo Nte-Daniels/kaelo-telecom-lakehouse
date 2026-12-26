@@ -158,9 +158,9 @@ CHECKS = [
     ("Q2: the SIMs flagged each day are the planted SIM boxes, every day",
      f"""SELECT count_if(is_suspected_sim_box), count_if(is_suspected_sim_box AND l.is_sim_box), count_if(l.is_sim_box)
          FROM {S}.sim_daily_activity LEFT JOIN {S}.sim_box_labels l USING (msisdn_hash)""", EQUAL),
-    ("Q2: impact is 42 naira for each outgoing call of a planted SIM box in Bronze",
+    ("Q2: impact is 42 naira for each outgoing minute of a planted SIM box in Bronze",
      f"""SELECT (SELECT sum(revenue_impact_ngn) FROM {S}.sim_daily_activity),
-         42.00 * (SELECT count(*) FROM {NOS} e JOIN {S}.sim_box_labels l USING (msisdn_hash)
+         (SELECT cast(sum(int(e.duration_seconds)) * 42 / 60 AS DECIMAL(22,2)) FROM {NOS} e JOIN {S}.sim_box_labels l USING (msisdn_hash)
          WHERE l.is_sim_box AND e.event_type = 'VOICE_CALL' AND e.call_direction = 'MO')""", EQUAL),
     ("Q3: one row per activation",
      f"""SELECT count(*), count(DISTINCT activation_id), (SELECT count(*) FROM {S}.sim_activations) FROM {S}.sim_dormancy""", EQUAL),
@@ -171,8 +171,7 @@ CHECKS = [
      f"""SELECT count(*), count(b.id), count(q.id) FROM
          (SELECT a.Name AS id FROM {CRM_ACTIVATIONS} a
           JOIN (SELECT DISTINCT Name, msisdn_hash FROM {B}.crm_subscribers_raw) s ON a.Subscriber_ID__c = s.Name
-          LEFT ANTI JOIN (SELECT msisdn_hash, event_date FROM {NOS}
-                          UNION ALL SELECT msisdn_hash, event_date FROM {RVMS} WHERE op_type <> 'DELETE') e
+          LEFT ANTI JOIN (SELECT msisdn_hash, event_date FROM {NOS} WHERE call_direction = 'MO') e
           ON e.msisdn_hash = s.msisdn_hash
           AND datediff(e.event_date, substr(a.Activation_Timestamp__c, 1, 10)) BETWEEN 0 AND 30
           WHERE date_add(substr(a.Activation_Timestamp__c, 1, 10), 30) <= (SELECT max(event_date) FROM {B}.network_events_raw)) b
@@ -216,20 +215,25 @@ BASELINE = [
          (SELECT count_if(is_billable) FROM {S}.network_events WHERE {UNTIL}),
          (SELECT count_if(NOT is_reversed) FROM {S}.recharge_events WHERE {UNTIL}),
          (SELECT count(*) FROM {S}.billing_records WHERE billing_date <= DATE'2026-02-10')""",
-     ["492000", "355434", "205000", "326911"]),
+     ["492001", "355434", "205001", "326911"]),
     ("Q1 unbilled events and leakage",
      f"""SELECT count(*), sum(expected_amount_ngn) FROM {S}.billing_reconciliation WHERE status = 'UNBILLED' AND {UNTIL}""",
      ["28523", "1851427.77"]),
     ("Q2 SIMs over 200 calls, SIM boxes, days flagged, impact",
      f"""SELECT count(DISTINCT CASE WHEN is_high_volume THEN msisdn_hash END),
          count(DISTINCT CASE WHEN is_suspected_sim_box THEN msisdn_hash END), count_if(is_suspected_sim_box),
-         sum(revenue_impact_ngn) FROM {S}.sim_daily_activity WHERE {UNTIL}""", ["8", "5", "205", "2096724.00"]),
+         sum(revenue_impact_ngn) FROM {S}.sim_daily_activity WHERE {UNTIL}""", ["8", "5", "205", "1920602.60"]),
     ("Q3 judged SIMs, dormant SIMs, flagged dealers, exposure within 1 naira of 49,853",
      f"""SELECT sum(judged), sum(dormant), count_if(dormant / judged > 0.30),
          abs(sum(exposure) FILTER (WHERE dormant / judged > 0.30) - 49853) <= 1
          FROM (SELECT dealer_id, count(*) AS judged, count_if(is_dormant) AS dormant,
                sum(commission_ngn) FILTER (WHERE is_dormant) AS exposure FROM {S}.sim_dormancy
                WHERE is_judgeable AND window_end_date <= DATE'2026-02-10' GROUP BY 1)""", ["400", "85", "15", "true"]),
+    ("Q3 the dormant SIMs that were only called or only topped up are still dormant (add_dormancy_cases.py)",
+     f"""SELECT count_if(subscriber_id = 'SUB000006' AND incoming_in_window = 1 AND top_ups_in_window = 0),
+         count_if(subscriber_id = 'SUB000177' AND incoming_in_window = 0 AND top_ups_in_window = 1), count(*)
+         FROM {S}.sim_dormancy WHERE is_judgeable AND is_dormant AND incoming_in_window + top_ups_in_window > 0""",
+     ["1", "1", "2"]),
     ("dealer versions up to 11 February, and those closed that day",
      f"""SELECT count(*), count_if(valid_to = DATE'2026-02-11') FROM {S}.dealers WHERE valid_from <= DATE'2026-02-11'""",
      ["154", "4"]),
