@@ -7,10 +7,13 @@ Read-only. Needs the Databricks CLI to be logged in. Prints PASS or FAIL with
 the measured value and exits 1 on any failure. check_silver.py traces Silver
 back to Bronze; this traces Gold back to Silver.
 """
+import inspect
 import os
 import sys
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "silver"))
+# Databricks jobs don't define __file__, so ask the running code where it is.
+HERE = os.path.dirname(os.path.abspath(inspect.currentframe().f_code.co_filename))
+sys.path.insert(0, os.path.join(HERE, "..", "silver"))
 from check_silver import CATALOG, EQUAL, S, run_checks  # noqa: E402
 
 G = f"{CATALOG}.gold"
@@ -144,4 +147,4 @@ BASELINE = [
 ]
 
 if __name__ == "__main__":
-    sys.exit(run_checks(CHECKS + [(f"baseline: {name}", sql, expected) for name, sql, expected in BASELINE]))
+    run_checks(CHECKS + [(f"baseline: {name}", sql, expected) for name, sql, expected in BASELINE])

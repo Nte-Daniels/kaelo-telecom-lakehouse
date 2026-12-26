@@ -1,0 +1,116 @@
+# The pipelines and the daily job, as code. Reasons: docs/OPERATIONS_DESIGN.md
+#
+#   databricks bundle validate -t dev
+#   databricks bundle deploy -t dev
+#   databricks bundle run kaelo_daily -t dev
+#
+# There is no schedule yet: the job runs only when it is started.
+bundle:
+  name: kaelo
+
+# Only what Databricks runs is uploaded: no exports, data, notes or keys.
+sync:
+  paths:
+    - src/bronze
+    - src/silver
+    - src/gold
+
+variables:
+  catalog:
+    description: Where the tables live. Pipelines and checks must agree on it.
+  name_suffix:
+    description: Tells the production pipelines and job apart from dev by name.
+    default: ""
+
+resources:
+  pipelines:
+    bronze:
+      name: kaelo_bronze_pipeline${var.name_suffix}
+      catalog: ${var.catalog}
+      schema: bronze
+      serverless: true
+      photon: true
+      channel: CURRENT
+      development: false   # a failed run retries by itself
+      continuous: false
+      configuration:
+        kaelo.catalog: ${var.catalog}
+      libraries:
+        - notebook:
+            path: src/bronze/bronze_pipeline.py
+
+    silver:
+      name: kaelo_silver_pipeline${var.name_suffix}
+      catalog: ${var.catalog}
+      schema: silver
+      serverless: true
+      photon: true
+      channel: CURRENT
+      development: false
+      continuous: false
+      configuration:
+        kaelo.catalog: ${var.catalog}
+      libraries:
+        - notebook:
+            path: src/silver/silver_pipeline.py
+
+    gold:
+      name: kaelo_gold_pipeline${var.name_suffix}
+      catalog: ${var.catalog}
+      schema: gold
+      serverless: true
+      photon: true
+      channel: CURRENT
+      development: false
+      continuous: false
+      configuration:
+        kaelo.catalog: ${var.catalog}
+      libraries:
+        - notebook:
+            path: src/gold/gold_pipeline.py
+
+  jobs:
+    kaelo_daily:
+      name: kaelo_daily${var.name_suffix}
+      max_concurrent_runs: 1
+      timeout_seconds: 7200
+      parameters:
+        - name: catalog   # read by the two check tasks
+          default: ${var.catalog}
+      environments:
+        - environment_key: checks
+          spec:
+            environment_version: "4"
+      tasks:
+        - task_key: bronze
+          pipeline_task:
+            pipeline_id: ${resources.pipelines.bronze.id}
+        - task_key: silver
+          depends_on: [{task_key: bronze}]
+          pipeline_task:
+            pipeline_id: ${resources.pipelines.silver.id}
+        # Gold waits for these. If one fails, Gold keeps the last good figures.
+        - task_key: silver_checks
+          depends_on: [{task_key: silver}]
+          environment_key: checks
+          disable_auto_optimization: true   # no automatic retry: a failed check should alert at once
+          spark_python_task:
+            python_file: src/silver/check_silver.py
+            parameters: ["--catalog", "{{job.parameters.catalog}}"]
+        - task_key: gold
+          depends_on: [{task_key: silver_checks}]
+          pipeline_task:
+            pipeline_id: ${resources.pipelines.gold.id}
+        - task_key: gold_checks
+          depends_on: [{task_key: gold}]
+          environment_key: checks
+          disable_auto_optimization: true   # no automatic retry: a failed check should alert at once
+          spark_python_task:
+            python_file: src/gold/check_gold.py
+            parameters: ["--catalog", "{{job.parameters.catalog}}"]
+
+targets:
+  dev:
+    default: true
+    variables:
+      catalog: kaelo_dev

@@ -1,6 +1,6 @@
 # Daily run, alerts and deployment
 
-Status: approved on 26 December 2026. Step 1 is done.
+Status: approved on 26 December 2026. Steps 1 and 2 are done.
 
 The brief asks for a run between 02:00 and 06:00 Lagos time, an immediate alert on failure, and Databricks Asset Bundles with
 GitHub Actions. Today every step is started by hand from a laptop.
@@ -47,7 +47,9 @@ Each one is tested by breaking something on purpose. The email address is a sett
 - `databricks.yml` describes the three pipelines and two jobs, with two targets: `dev` (`kaelo_dev`) and `prod` (`kaelo_prod`).
 - The catalog name is a setting: `kaelo.catalog` on each pipeline, `KAELO_CATALOG` for the scripts. A pipeline without it fails,
   so production can't read dev by accident.
-- The existing dev pipelines are linked to the bundle, not recreated, so their tables and history stay.
+- The existing dev pipelines are linked to the bundle, not recreated, so their tables and history stay. Read `databricks bundle
+  plan` before every deploy: it must not delete or recreate a pipeline.
+- Only `src/bronze`, `src/silver` and `src/gold` are uploaded to Databricks.
 - `kaelo_prod` is empty. It gets the same 44 days through the normal exports, then runs nightly. Dev runs only when asked.
 - **On every push:** unit tests, generator checks and bundle validation. **To production:** only by a button in GitHub.
 
@@ -66,9 +68,11 @@ exports treat the data as if it were running that many days late. With 315, the 
 
 ## Build order
 1. Catalog as a setting, with dev unchanged and every check still passing (done)
-2. `databricks.yml` for dev, linked to the existing pipelines; checks that run inside Databricks
+2. `databricks.yml` for dev, linked to the existing pipelines; checks that run inside Databricks (done: a failed Silver
+   check stops Gold)
 3. The BRMS drop folder and `KAELO_DAYS_BEHIND`
-4. `kaelo_readiness` and the alerts, each tested by a failure
+4. `kaelo_readiness` and the alerts, each tested by a failure. A held file must raise an alert without stopping the run: today
+   it fails the Silver checks, and so stops Gold
 5. Tests on every push
 6. Production: create, load 44 days, compare every table with dev
 7. The nightly schedule, watched for three nights before it is called done

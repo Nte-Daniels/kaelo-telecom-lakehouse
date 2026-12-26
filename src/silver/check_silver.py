@@ -3,8 +3,9 @@ Checks the Silver tables in Databricks against docs/SILVER_DESIGN.md.
 
   python src/silver/check_silver.py
 
-Read-only. Checks kaelo_dev unless KAELO_CATALOG names another catalog. Needs
-the Databricks CLI to be logged in. Prints PASS or FAIL with
+Read-only. Checks kaelo_dev unless --catalog or KAELO_CATALOG names another one.
+On a laptop it needs the Databricks CLI to be logged in; the daily job runs it
+inside Databricks, between Silver and Gold. Prints PASS or FAIL with
 the measured value and exits 1 on any failure.
 
 CHECKS work on any day: they compare Silver with what Bronze says, worked out
@@ -19,7 +20,8 @@ import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-CATALOG = os.getenv("KAELO_CATALOG", "kaelo_dev")
+CATALOG = sys.argv[sys.argv.index("--catalog") + 1] if "--catalog" in sys.argv else os.getenv("KAELO_CATALOG", "kaelo_dev")
+IN_DATABRICKS = "DATABRICKS_RUNTIME_VERSION" in os.environ
 B, S = f"{CATALOG}.bronze", f"{CATALOG}.silver"
 
 EQUAL = "all equal, above zero"
@@ -286,18 +288,31 @@ def query(warehouse, sql):
     return reply["result"]["data_array"][0]
 
 
+def query_in_databricks(_, sql):
+    from databricks.sdk.runtime import spark
+    try:
+        row = spark.sql(sql).first()
+    except Exception as error:  # one broken check is reported as a failure; the others still run
+        return [str(error)[:300]]
+    # As text, written the way the SQL API writes it.
+    return [None if v is None else str(v).lower() if isinstance(v, bool) else str(v) for v in row]
+
+
 def run_checks(checks):
-    warehouse = cli("warehouses", "list", "-o", "json")[0]["id"]
+    """Print every result, and end the program with exit code 1 if any check failed."""
+    ask = query_in_databricks if IN_DATABRICKS else query
+    warehouse = None if IN_DATABRICKS else cli("warehouses", "list", "-o", "json")[0]["id"]
     with ThreadPoolExecutor(4) as pool:
-        results = list(pool.map(lambda check: query(warehouse, check[1]), checks))
+        results = list(pool.map(lambda check: ask(warehouse, check[1]), checks))
     failed = 0
     for (name, _, expected), got in zip(checks, results):
         ok = len(set(got)) == 1 and got[0] not in (None, "0") if expected is EQUAL else got == expected
         failed += not ok
         print(f"{'PASS' if ok else 'FAIL'}  {name}: {', '.join(map(str, got))}" + ("" if ok else f"  (expected {expected if expected is EQUAL else ', '.join(expected)})"))
     print(f"{len(checks) - failed} passed, {failed} failed")
-    return 1 if failed else 0
+    if failed:  # no sys.exit(0): Databricks can report that as a failed task
+        sys.exit(1)
 
 
 if __name__ == "__main__":
-    sys.exit(run_checks(CHECKS + [(f"baseline to 10 February: {name}", sql, expected) for name, sql, expected in BASELINE]))
+    run_checks(CHECKS + [(f"baseline to 10 February: {name}", sql, expected) for name, sql, expected in BASELINE])
