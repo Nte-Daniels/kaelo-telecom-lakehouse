@@ -25,3 +25,6 @@ certs/*.key
 
 # Generated synthetic data - reproducible from generate_all.py, never commit
 src/data_generation/output/
+
+# Project brief: marked Confidential, and this repo is public
+docs/project_brief.*
