@@ -163,12 +163,19 @@ CHECKS = [
          sum(call_count) = (SELECT count(*) FROM {NOS} WHERE event_type = 'VOICE_CALL')
          FROM {S}.sim_daily_activity""", ["true", "true"]),
     ("Q2: the SIMs flagged each day are the planted SIM boxes, every day",
-     f"""SELECT count_if(is_suspected_sim_box), count_if(is_suspected_sim_box AND l.is_sim_box), count_if(l.is_sim_box)
-         FROM {S}.sim_daily_activity LEFT JOIN {S}.sim_box_labels l USING (msisdn_hash)""", EQUAL),
+     f"""SELECT count_if(is_suspected_sim_box), count_if(is_suspected_sim_box AND planted), count_if(planted)
+         FROM {S}.sim_daily_activity LEFT JOIN (SELECT msisdn_hash, to_date(event_date) AS event_date,
+         bool_or(boolean(is_sim_box)) AS planted FROM {NOS} GROUP BY 1, 2) USING (msisdn_hash, event_date)""", EQUAL),
+    ("Q2: SIMs whose main location isn't one with the most outgoing calls that day",
+     f"""WITH places AS (SELECT msisdn_hash, event_date, state_code, lga, rank() OVER (PARTITION BY msisdn_hash, event_date
+             ORDER BY count(*) DESC) AS r FROM {S}.network_events WHERE event_type = 'VOICE_CALL' AND is_billable GROUP BY 1, 2, 3, 4)
+         SELECT count(*) FROM {S}.sim_daily_activity a LEFT JOIN places p ON a.msisdn_hash = p.msisdn_hash
+         AND a.event_date = p.event_date AND r = 1 AND main_state_code = state_code AND main_lga = lga
+         WHERE outgoing_call_count > 0 AND r IS NULL""", ["0"]),
     ("Q2: impact is 42 naira for each outgoing minute of a planted SIM box in Bronze",
      f"""SELECT (SELECT sum(revenue_impact_ngn) FROM {S}.sim_daily_activity),
-         (SELECT cast(sum(int(e.duration_seconds)) * 42 / 60 AS DECIMAL(22,2)) FROM {NOS} e JOIN {S}.sim_box_labels l USING (msisdn_hash)
-         WHERE l.is_sim_box AND e.event_type = 'VOICE_CALL' AND e.call_direction = 'MO')""", EQUAL),
+         (SELECT cast(sum(int(e.duration_seconds)) * 42 / 60 AS DECIMAL(22,2)) FROM {NOS} e
+         WHERE boolean(e.is_sim_box) AND e.event_type = 'VOICE_CALL' AND e.call_direction = 'MO')""", EQUAL),
     ("Q3: one row per activation",
      f"""SELECT count(*), count(DISTINCT activation_id), (SELECT count(*) FROM {S}.sim_activations) FROM {S}.sim_dormancy""", EQUAL),
     ("Q3: judgeable SIMs whose 30 days are not over, and others that should have been judged",
@@ -276,8 +283,7 @@ def query(warehouse, sql):
     return reply["result"]["data_array"][0]
 
 
-def main():
-    checks = CHECKS + [(f"baseline to 10 February: {name}", sql, expected) for name, sql, expected in BASELINE]
+def run_checks(checks):
     warehouse = cli("warehouses", "list", "-o", "json")[0]["id"]
     with ThreadPoolExecutor(4) as pool:
         results = list(pool.map(lambda check: query(warehouse, check[1]), checks))
@@ -291,4 +297,4 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(run_checks(CHECKS + [(f"baseline to 10 February: {name}", sql, expected) for name, sql, expected in BASELINE]))

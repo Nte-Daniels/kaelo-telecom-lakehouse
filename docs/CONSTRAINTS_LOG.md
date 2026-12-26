@@ -36,10 +36,10 @@
 **Resolution:** Moved to a new org on 22 December 2026. `src/setup_salesforce.py` now creates the objects, fields and permissions, so a lost org can be rebuilt from the repo. The login app is still created by hand.
 **Production difference:** Paid orgs don't expire from inactivity, but keeping the setup in code is standard practice there too.
 
-## Constraint 7: 43 Days of History Instead of 3 Years
-**Issue:** The brief offers 3 years of history for backfill. We hold 43 days (1 January to 12 February 2026).
-**Category:** Infrastructure-tier constraint. Neon uses 210MB for 43 days, about 5MB a day, so 3 years would need roughly 5GB against the 512MB limit, even at our reduced daily volume.
-**What we can't show:** pre-2024 session IDs in real volume, seasonal patterns, year-on-year comparison, and whether the load fits the 4-hour window at full size. The 30-day rolling figures have only 14 full windows.
+## Constraint 7: 44 Days of History Instead of 3 Years
+**Issue:** The brief offers 3 years of history for backfill. We hold 44 days (1 January to 13 February 2026).
+**Category:** Infrastructure-tier constraint. Neon uses about 215MB for 44 days, about 5MB a day, so 3 years would need roughly 5GB against the 512MB limit, even at our reduced daily volume.
+**What we can't show:** pre-2024 session IDs in real volume, seasonal patterns, year-on-year comparison, and whether the load fits the 4-hour window at full size. The 30-day rolling figures have only 15 full windows.
 **Resolution:** Keep the short history, and plant small test cases for what a longer one would contain (E3).
 **Production difference:** The backfill would run separately from the daily load, month by month, so it can be restarted and doesn't use up the 02:00–06:00 window. The exports already accept a date range (`--backfill-start`, `--backfill-end`).
 

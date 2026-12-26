@@ -157,6 +157,8 @@ Voice calls only. One column per signal, plus a combined flag, so an analyst can
 | Clustering | at least 80% of calls start within 60 seconds of the previous one ending |
 | Active hours | more than 20 different hours |
 
+`main_state_code` and `main_lga` are where the SIM made most of its outgoing calls that day.
+
 Rows are per hashed number, not per subscriber: SIMs missing from CRM would otherwise share one NULL subscriber.
 Clustering is measured within each day.
 

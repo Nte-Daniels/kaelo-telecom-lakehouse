@@ -7,6 +7,7 @@ Adds one day of source data after the backfill, the way a live network would.
 Run the days in order. On top of ordinary traffic, some days carry planted cases:
   11 February  a dormant SIM of a fraudulent dealer gets a top-up dated 20 January
   12 February  that top-up is reversed, one customer changes plan, and one number passes to a new customer
+  13 February  an ordinary SIM in Kano starts working as a SIM box
 Loading a day twice changes nothing. Afterwards run the exports with --date.
 """
 import argparse
@@ -22,7 +23,7 @@ from simple_salesforce import Salesforce
 import generate_all as g
 from validate_generator import voice_days
 
-FIRST_DAY, CHANGE_DAY = date(2026, 2, 11), date(2026, 2, 12)
+FIRST_DAY, CHANGE_DAY, NEW_BOX_DAY = date(2026, 2, 11), date(2026, 2, 12), date(2026, 2, 13)
 
 PLAN_CHANGE = ("SUB000562", "TP005", "TP001")          # subscriber, old plan, new plan
 LEAVING = "SUB000780"                                   # gives up the number ...
@@ -30,6 +31,7 @@ NEW_CUSTOMER = {"Name": "SUB001021", "Tariff_Plan_ID__c": "TP004", "Subscriber_S
                 "Activation_Date__c": str(CHANGE_DAY)}  # ... which passes to this one
 TOPPED_UP_DORMANT = "SUB000445"                         # activated 1 January by DLR0007, never used
 TOP_UP_AT = datetime(2026, 1, 20, 14, 5, 0)
+NEW_SIM_BOX = "SUB000043"                               # prepaid, in use since 2022
 
 
 def crm_on(day):
@@ -43,7 +45,12 @@ def crm_on(day):
         by_name[subscriber]["Tariff_Plan_ID__c"] = new
         subscribers.append({**by_name[LEAVING], **NEW_CUSTOMER})
         by_name[LEAVING]["Status__c"] = "TERMINATED"
-    return subscribers, crm["ground_truth"]
+    truth = crm["ground_truth"]
+    if day >= NEW_BOX_DAY:
+        number = next(s["MSISDN__c"] for s in subscribers if s["Name"] == NEW_SIM_BOX)
+        assert number not in truth["dormant"] + truth["heavy_users"] + truth["sim_boxes"]
+        truth = {**truth, "sim_boxes": truth["sim_boxes"] + [number]}
+    return subscribers, truth
 
 
 def generate(day):
@@ -86,11 +93,17 @@ def check(day, d):
             h = next(h for h, s in current.items() if s["Name"] == name)
             used = int((billable["msisdn_hash"] == h).sum())
             results.append((f"{name} has billable usage", used > 0, f"{used} events"))
+    if day == NEW_BOX_DAY:
+        h = next(h for h, s in current.items() if s["Name"] == NEW_SIM_BOX)
+        calls_made = int((d.network["msisdn_hash"] == h).sum())
+        states = sorted(d.network.loc[d.network["msisdn_hash"] == h, "state_code"].unique())
+        results.append((f"{NEW_SIM_BOX} is flagged for the first time", h in flagged, f"{calls_made} calls in {', '.join(states)}"))
     for name, ok, measured in results:
         print(f"{'PASS' if ok else 'FAIL'}  {name:<34} {measured}")
     calls = d.network[(d.network["event_type"] == "VOICE_CALL") & (d.network["call_direction"] == "MO")]
     print(f"Silver should find for {day}: {len(billable):,} billable, {len(lost):,} unbilled, ₦{leakage:,.2f} lost, "
-          f"{int(calls['msisdn_hash'].isin(flagged).sum()):,} SIM box calls")
+          f"{int(calls['msisdn_hash'].isin(flagged).sum()):,} SIM box calls costing "
+          f"₦{calls.loc[calls['msisdn_hash'].isin(flagged), 'duration_seconds'].sum() * 42 / 60:,.2f}")
     return all(ok for _, ok, _ in results)
 
 

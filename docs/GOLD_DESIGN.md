@@ -1,103 +1,123 @@
 # Gold layer design
 
-Status: draft, **not ready to build**. It was written before the full brief was available. See the last section.
+Status: approved and built on 26 December 2026. Check with `python src/gold/check_gold.py`. Written against the full project brief.
 
-Gold answers the CFO's three questions in tables people can read. It only adds up Silver results. The one rule applied
-here is the dealer threshold (more than 30% of judged SIMs dormant), because it needs a total per dealer.
+Gold turns Silver's results into the ten metrics the brief asks for, on three dashboards. It adds up, ranks and compares.
+Matching, pricing, SIM box detection and dormancy stay in Silver. One rule is applied here, because it needs a total per
+dealer: a dealer is flagged when more than 30% of their judged SIMs are dormant.
 
-- **Pipeline:** `kaelo_gold_pipeline`, a third Lakeflow pipeline, schema `kaelo_dev.gold`. Runs after Silver.
-- **Tables:** materialized views, so each run gives the full, current answer, including late corrections.
+- **Pipeline:** `kaelo_gold_pipeline`, the third Lakeflow pipeline, schema `kaelo_dev.gold`. Runs after Silver.
+- **Tables:** materialized views, so late files and corrections reach every past day.
+
+## The ten metrics
+
+| Dashboard | Metric in the brief | Table |
+|---|---|---|
+| Revenue Leakage | Unbilled revenue, daily and 30-day rolling | `leakage_daily` |
+| Revenue Leakage | Unbilled events by type | `unbilled_usage` |
+| Revenue Leakage | Unbilled revenue by State and LGA | `unbilled_usage` |
+| Revenue Leakage | Top 20 segments by unbilled volume | `unbilled_segments` |
+| SIM Box Fraud | Active candidates: count and impact | `sim_box_daily` |
+| SIM Box Fraud | New candidates against the 7-day average | `sim_box_daily` |
+| SIM Box Fraud | Flagged SIMs by State | `sim_box_candidates` |
+| Dealer Fraud | Dealers over 30% dormant | `dealer_risk` |
+| Dealer Fraud | Commission on dormant activations | `dealer_risk` |
+| Dealer Fraud | Dealer risk by region | `dealer_risk` |
+
+A seventh table, `dormant_sims`, holds the evidence behind each dealer.
 
 ## Tables
 
-| Table | One row per | Answers |
-|---|---|---|
-| `leakage_summary` | month and question | The CFO's page: how much, how many, and is the month complete |
-| `unbilled_usage` | day, segment, state, LGA and service | Q1: where the unbilled usage is |
-| `sim_box_losses` | suspected SIM and day | Q2: which SIMs, on which days, at what cost |
-| `dealer_commission_risk` | dealer who activated SIMs | Q3: which dealers, and how much commission is at risk |
-| `dormant_sims` | dormant SIM that has been judged | Q3: the evidence behind each dealer's figure |
+### leakage_daily: one row per day and question
+- `question` (`UNBILLED_USAGE`, `SIM_BOX`, `DEALER_COMMISSION`), `amount_ngn`, `item_count`, `rolling_30d_amount_ngn`.
+- `has_full_30_days` is false until 30 days of data exist, so a growing window isn't read as growing leakage.
+- `is_complete` is false when a file for that day is missing or held, so a low figure isn't read as good news.
+- Dealer commission falls on the day a SIM's 30 days end, because that is when it is known to be dormant.
 
-### leakage_summary
-- Columns: `month`, `question` (`UNBILLED_USAGE`, `SIM_BOX`, `DEALER_COMMISSION`), `amount_ngn`, `item_count`,
-  `days_covered`, `is_complete_month`, `data_through`, `held_file_count`.
-- Dealer commission is placed in the month the SIM was activated.
-- `is_complete_month` stops a part-month such as February (12 days) from being read as an improvement.
-- `held_file_count` above 0 means Silver refused a delivery, so the figures may be too low.
-
-### unbilled_usage
-- Measures: billable, billed, unbilled and pending events; expected, billed and unbilled amounts.
-- The leakage rate isn't stored: averaging rates gives wrong answers. Reports divide unbilled by expected.
+### unbilled_usage: one row per day, segment, state, LGA and service
+- Billable, billed, credited, unbilled and pending events. Expected, billed, credited and unbilled amounts.
+- Credited amounts are shown beside leakage, never inside it.
 - State and LGA are where the usage happened. Segment is the customer's segment that day.
+- No percentages are stored, because averaging them gives wrong answers. Dashboards divide the totals.
 
-### sim_box_losses
-- `subscriber_id`, date, home state and LGA, segment, activating dealer, outgoing calls, incoming share, clustered share,
-  active hours, `loss_ngn` (42 for each outgoing call).
-- The planted answers (`sim_box_labels`) are never used here.
+### unbilled_segments: one row per segment, tariff plan and state, over the last 30 days
+- There are only 3 segments, so "top 20" needs a finer split. Segment and plan give 15 groups; adding the state gives a few hundred.
+- Ranked by number of unbilled events, which is the brief's "volume", with the amount beside it. The order differs:
+  the largest group by events is prepaid TP002 in Oyo, and prepaid TP002 in Lagos costs more.
+- `sim_box_events` shows how many of the events came from suspected SIM boxes. One such SIM can push a small group into the
+  top 20, and that is fraud, not a billing fault. In the 30 days to 12 February the top five groups are all there for that reason.
 
-### dealer_commission_risk
-- Judged, dormant and too-new SIMs, dormant share, `is_flagged`, commission on dormant SIMs, `exposure_ngn`.
-- `exposure_ngn` counts only flagged dealers. One dormant SIM isn't fraud, so clean dealers show 0.
-- Status, tier and location are the dealer's current ones.
+### sim_box_daily: one row per day
+- Active candidates and their loss, candidates flagged for the first time, and the average of new candidates over the 7 days before.
+- On the first day of data every candidate would look new, so that count is empty. The average needs 7 known days before it,
+  so it starts on 9 January.
 
-### dormant_sims
-- Activation, subscriber and dealer IDs, activation date, commission paid, and the dealer's tier and rate **on that date**
-  (from the dealer history), so a later tier change can't rewrite the evidence.
+### sim_box_candidates: one row per suspected SIM and day
+- `subscriber_id`, date, first day flagged, state and LGA, segment, activating dealer, the four signals, `loss_ngn`.
+- State and LGA are where the SIM made most of its calls that day, which is where to look for the box. It comes from
+  `main_state_code` and `main_lga` in Silver.
+- The planted answers (`sim_box_labels`) are never read.
+
+### dealer_risk: one row per dealer who activated SIMs
+- Judged, dormant and too-new SIMs, dormant share, `is_flagged`, `dormant_commission_ngn`, and the dealer's current state, status and tier.
+- `dormant_commission_ngn` covers every dormant SIM, as the brief defines it. Dashboards filter on `is_flagged` for the part
+  that belongs to flagged dealers.
+- `is_small_sample` marks dealers with fewer than 5 judged SIMs. The brief sets no minimum, so the flag still follows the 30%
+  rule. On 3 February, 16 dealers would have been flagged instead of 15, because so few SIMs had been judged.
+
+### dormant_sims: one row per dormant SIM that has been judged
+- Activation, subscriber and dealer IDs, dates, commission, incoming calls and top-ups, and the dealer's tier and rate **on
+  the activation date**, so a later change can't rewrite the evidence.
 
 ## Privacy
-- No phone numbers, hashes or names, dealer names included. An investigator looks an ID up in CRM, where access is controlled.
-- `subscriber_id` appears only in the two tables that need someone to act: `sim_box_losses` and `dormant_sims`.
-- A few groups are small: 93 of 688 month, segment and LGA groups have fewer than 5 customers. They stay visible, because
-  hiding them would make the totals disagree with Silver. This makes `unbilled_usage` an internal table, not one to publish.
-- In production each audience gets its own access: finance reads the summary and usage tables, the fraud team the other three.
+- No phone numbers, hashes or names, dealer names included. Investigators look an ID up in CRM.
+- `subscriber_id` appears only in `sim_box_candidates` and `dormant_sims`, where someone has to act on it.
+- Some groups hold fewer than 5 customers, in `unbilled_usage` and in 3 of the top 20 segments. They stay visible, because
+  hiding them would make totals disagree with Silver. So these tables are internal.
+- Who may open which table is E2 (masking and row filters): finance the leakage tables, the fraud and distribution teams theirs.
 
 ## Can the three amounts be added up?
-Yes. They are different losses: unpaid usage, lost international call income, and commission paid for nothing.
-4,200 SIM box calls are also unbilled. The SIM box loss is 50 minus the 8 naira the caller should have paid, and the
-unbilled amount is that missing payment. Plan prices average about 9 naira a call rather than 8, so adding them
-overstates the total by roughly 5,000 naira (0.1%).
+Yes. They are different losses: unpaid usage, lost international call income, and commission paid for nothing. 4,200 SIM box
+calls are also unbilled. Their plan prices come to ₦38,563.50, where the SIM box formula assumes ₦30,914.00 was paid, so the
+total of ₦4,010,106.20 is overstated by about ₦7,650 (0.2%).
 
 ## Expected results (data to 12 February 2026)
 
-| Question | Amount | Count |
-|---|---|---|
-| Q1 unbilled usage | ₦1,937,575.00 | 29,881 events |
-| Q2 SIM box loss | ₦2,200,002.00 | 5 SIMs |
-| Q3 dealer commission | ₦49,853.00 | 15 dealers |
+| Measure | Expected |
+|---|---|
+| Unbilled usage, all days | 29,881 events, ₦1,937,575.00 |
+| By type | voice 11,988, data 11,551, SMS 6,342 |
+| Unbilled usage, 30 days to 12 February | 20,808 events, ₦1,345,366.24 |
+| SIM boxes | 5 active every day, ₦2,016,410.20, none new after 1 January |
+| Dormant SIMs | 85 of 406 judged, ₦56,121.00 at 25 dealers |
+| Flagged dealers | 15, in 11 states, with ₦49,853.00 of that commission |
+| Credited | ₦119.00 matched to events |
 
-The data has 1,000 customers, so the amounts are far below what a network with millions of customers would lose. The comparable figure is the rate:
-about 8% of the value of billable usage is never billed.
+On 13 February an ordinary SIM in Kano starts working as a SIM box (`simulate_day.py`): 1 new candidate against a 7-day average
+of 0, 6 active, ₦57,467.90 lost that day.
+
+With 1,000 customers these are far below what a network with millions of customers would lose. The comparable figure is the rate: about 8% of the value
+of billable usage is never billed.
 
 ## Checks (`src/gold/check_gold.py`, read-only)
-- Every table adds up to Silver exactly, and `leakage_summary` to the other tables.
-- No phone number, hash or name in any column.
-- One row per key, and no missing segment, state, LGA or dealer.
-- Q1 to Q3 are also worked out again straight from Bronze by `check_silver.py`, so each figure is traced to the source.
+- Every table adds up to Silver exactly, and `leakage_daily` to the other tables.
+- Rolling totals and 7-day averages are worked out again a second way.
+- One row per key, no missing segment, state, LGA or dealer, and no phone number, hash or name in any column.
+- Column lineage from Gold back to Bronze is recorded in Unity Catalog (it already is for Silver).
+
+## Not covered here
+- The three dashboards (E10), access rules (E2), the 02:00–06:00 schedule and alerts (C13).
+- Credit notes with no `cdr_id` (₦50.00 today) belong to no event, so they aren't in `unbilled_usage`. They stay in Silver.
+- A number that moved to another network would count as dormant (E4). Our data has none.
 
 ## Build order
-1. `unbilled_usage`
-2. `sim_box_losses`
-3. `dormant_sims`, then `dealer_commission_risk`
-4. `leakage_summary`
-5. Checks, and confirm that Unity Catalog shows column lineage from Gold back to Bronze
+1. `main_state_code` and `main_lga` in Silver
+2. `unbilled_usage`, `unbilled_segments`
+3. `sim_box_candidates`, `sim_box_daily`, with a planted new SIM box
+4. `dormant_sims`, `dealer_risk`
+5. `leakage_daily`, then all checks
 
-## Decisions to confirm
-1. **Small groups stay visible**, with access limited instead. Recommended.
-2. **Dealer names are left out**, only IDs. The brief says no names in Gold. Recommended.
-3. **Only flagged dealers count towards exposure** (₦49,853). All dormant SIMs together would be ₦56,121, across 25 dealers.
-   Recommended.
-
-## Changes needed after checking the full brief
-These replace what is written above once approved.
-
-| Brief (section) | This draft | Change |
-|---|---|---|
-| Unbilled revenue daily and as a 30-day rolling total (6) | monthly only | daily summary with a 30-day rolling total |
-| Top 20 subscriber segments (6) | 3 segments | add the tariff plan: segment and plan give 15 groups, with state 526 |
-| New SIM box candidates against the 7-day average (6) | missing | store the day each SIM was first flagged, and compare |
-| Flagged SIMs by State (6), regional dealer risk (6) | columns exist | no change |
-| Exposure is the commission on **dormant SIMs** (5.3) | flagged dealers only, ₦49,853 | headline ₦56,121 for all dormant SIMs, with ₦49,853 of it at flagged dealers |
-| Rates of ₦50 and ₦8 per **minute** (5.2) | ₦42 a call | ₦42 a minute: ₦2,016,410.20 instead of ₦2,200,002. Done in Silver (E7) |
-| A credited event is not leakage (4.4) | not covered | Silver now has a CREDITED status (E5). Show credited amounts apart from leakage |
-
-Decision 3 above was wrong: the brief defines exposure as all dormant SIMs. Decisions 1 and 2 agree with the brief.
+## Decisions (all taken as recommended)
+1. **"Top 20 segments" means segment, plan and state.** Recommended.
+2. **The 30% rule applies to every dealer**, with small samples marked instead of left out. Recommended.
+3. **Small customer groups stay visible**, with access limited instead. Recommended.

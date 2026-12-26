@@ -586,7 +586,12 @@ def sim_daily_activity():
                 expr("count_if(call_direction = 'MT') / count(*)").alias("incoming_share"),
                 expr(f"count_if(gap_seconds BETWEEN 0 AND {MAX_GAP_SECONDS}) / count(*)").alias("clustered_share"),
                 expr("count(DISTINCT hour(event_start_ts))").alias("active_hours"),
+                # Where the SIM made most of its calls: where to look for the box.
+                expr("mode(struct(state_code, lga), true) FILTER (WHERE call_direction = 'MO' AND lga IS NOT NULL)").alias("main_place"),
             )
+            .withColumn("main_state_code", expr("main_place.state_code"))
+            .withColumn("main_lga", expr("main_place.lga"))
+            .drop("main_place")
             .withColumn("is_high_volume", expr(f"call_count > {MAX_CALLS_PER_DAY}"))
             .withColumn("is_low_incoming", expr(f"incoming_share < {MIN_INCOMING_SHARE}"))
             .withColumn("is_clustered", expr(f"clustered_share >= {MIN_CLUSTERED_SHARE}"))
