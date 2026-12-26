@@ -205,3 +205,30 @@ def tariff_reference_raw():
             .withColumn("_source_file_modification_time", lit(None).cast("timestamp"))
             .withColumn("_ingested_at", current_timestamp())
     )
+
+
+# ── Landing Manifests ─────────────────────────────────────────────────────
+# Each export sends a manifest after its data files, listing every file and its
+# record count. Silver compares these with what actually arrived. The schema is
+# fixed because approvals are rare, and their columns must exist before the first.
+MANIFEST_PATH = "/Volumes/kaelo_dev/bronze/raw_landing/manifests/"
+MANIFEST_SCHEMA = """
+    record_type STRING, source STRING, extract_name STRING, file_name STRING, period_date DATE, period_hour INT,
+    record_count BIGINT, content_sha256 STRING, exported_at TIMESTAMP, approved_by STRING, approval_reason STRING
+"""
+
+@dlt.table(
+    name="landing_manifests_raw",
+    comment="What each export says it delivered: file, period and record count. Also holds approvals of CRM snapshots that shrank.",
+    table_properties={"quality": "bronze"}
+)
+@dlt.expect("valid_record_type", "record_type IS NOT NULL AND record_type IN ('MANIFEST', 'APPROVAL')")
+def landing_manifests_raw():
+    df = (
+        spark.readStream
+            .format("cloudFiles")
+            .option("cloudFiles.format", "json")
+            .schema(MANIFEST_SCHEMA)
+            .load(MANIFEST_PATH)
+    )
+    return add_source_metadata(df)

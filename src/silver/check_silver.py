@@ -16,6 +16,9 @@ B, S = "kaelo_dev.bronze", "kaelo_dev.silver"
 
 # name, SQL returning one row, expected row (values compared as text)
 CHECKS = [
+    ("landing_audit: all 1,069 files accepted, none held, counts equal to the sources",
+     f"""SELECT count(*), count_if(status = 'ACCEPTED'), count_if(status = 'HELD'),
+         count_if(expected_count = actual_count) FROM {S}.landing_audit""", ["1069", "1069", "0", "1069"]),
     ("subscribers: 1,000 rows, one per ID and per number",
      f"SELECT count(*), count(DISTINCT subscriber_id), count(DISTINCT msisdn_hash) FROM {S}.subscribers",
      ["1000", "1000", "1000"]),
@@ -136,6 +139,21 @@ CHECKS = [
     ("Q3: missing subscriber, dealer, window or commission",
      f"""SELECT count(*) FROM {S}.sim_dormancy WHERE NOT coalesce(is_known_subscriber AND dealer_id IS NOT NULL
          AND window_end_date IS NOT NULL AND commission_ngn >= 0, false)""", ["0"]),
+    ("dealers: 150 current versions, one per dealer",
+     f"SELECT count(*), count(DISTINCT dealer_id) FROM {S}.dealers WHERE is_current", ["150", "150"]),
+    ("dealers: every row of every CRM snapshot matches exactly one version valid that day",
+     f"""SELECT count(*) = (SELECT count(*) FROM {B}.crm_dealers_raw), count(DISTINCT r.Name, r._source_file_name) = count(*)
+         FROM {B}.crm_dealers_raw r JOIN {S}.dealers d ON r.Name = d.dealer_id
+         AND to_date(regexp_extract(r._source_file_name, '([0-9]{{8}})', 1), 'yyyyMMdd') >= d.valid_from
+         AND (d.valid_to IS NULL OR to_date(regexp_extract(r._source_file_name, '([0-9]{{8}})', 1), 'yyyyMMdd') < d.valid_to)
+         AND r.Commission_Tier__c <=> d.commission_tier AND double(r.Commission_Rate__c) <=> double(d.commission_rate)
+         AND r.Status__c <=> d.status AND r.State_Code__c <=> d.state_code AND r.LGA_Code__c <=> d.lga
+         AND r.Dealer_Type__c <=> d.dealer_type AND r.Dealer_Name__c <=> d.dealer_name
+         AND r.Activation_Date__c <=> string(d.activation_date)""", ["true", "true"]),
+    ("dealers: every SIM activation finds exactly one version",
+     f"""SELECT count(*), count(DISTINCT a.activation_id) FROM {S}.sim_dormancy a JOIN {S}.dealers d
+         ON a.dealer_id = d.dealer_id AND a.activation_date >= d.valid_from
+         AND (d.valid_to IS NULL OR a.activation_date < d.valid_to)""", ["500", "500"]),
 ]
 
 

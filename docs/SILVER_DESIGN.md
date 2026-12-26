@@ -1,6 +1,6 @@
 # Silver design
 
-Status: approved. Build steps 1 to 5 are done; step 6 is next. Check with `python src/silver/check_silver.py`.
+Status: approved. All six build steps are done. Dealer changes are still to be tested with B12. Check with `python src/silver/check_silver.py`.
 
 ## Purpose
 Bronze holds what each source sent. Silver turns that into one trusted, joined version that answers the three
@@ -26,10 +26,30 @@ questions at the most detailed level. Gold only adds up and presents Silver resu
 | `sim_daily_activity` | SIM and day | network_events | **Q2** |
 | `sim_dormancy` | activation | activations, events, recharges | **Q3** |
 | `sim_box_labels` | SIM | network_events_raw | ground truth, for scoring only |
+| `landing_audit` | delivered file | landing_manifests_raw, all event and CRM tables | which files Silver may use |
 
 Every table keeps `_source_file_name` where one row comes from one source row, so a figure can be traced to its file.
 
 ## Rules
+
+### Trusted files: `landing_audit`
+Every export uploads its files first and a manifest last, with the record count of each file. Silver uses a file only if
+its count matches. This matters because gaps change the answers: half a billing file looks like leakage, a missing
+network hour hides leakage, and a dealer missing from a snapshot gets closed.
+
+| Status | Meaning |
+|---|---|
+| `ACCEPTED` | used |
+| `SUPERSEDED` | a newer good delivery covers the same period |
+| `HELD` | not used. `hold_reason`: `NO_MANIFEST`, `COUNT_MISMATCH` or `SHRANK_OVER_10_PERCENT` |
+
+- A held file never stops the run. Q1 marks that day `PENDING`, Q3 stops judging SIMs whose 30 days include it, and CRM
+  tables keep using the last good snapshot.
+- A CRM snapshot over 10% smaller than the last good one is held until `src/ingestion/approve_snapshot.py` approves it.
+  10% is a starting point for the business to set.
+- `dealers` only moves forward in time. If a held snapshot is approved or corrected after a later one was processed,
+  fully refresh `dealers_scd2`; Bronze keeps every snapshot, so the history is rebuilt.
+- Known limit: Bronze drops rows with no key, so one such row makes its whole file `COUNT_MISMATCH`. Safe, but strict.
 
 ### Subscribers
 1. `snapshot_date` comes from the file name (`crm_subscribers_YYYYMMDD.json`). Use the latest snapshot only.
@@ -47,8 +67,14 @@ sources would use a keyed hash (HMAC).
 A source function hands it snapshots in date order. The metadata columns are left out of the comparison; otherwise
 every daily file would look like a change.
 
-**The first version counts as valid from the beginning of time.** Our first snapshot is dated after the events, so a
-strict "which version applied that day" join would match nothing.
+Databricks maintains the versions in `dealers_scd2`. `dealers` reads that table and adds `valid_from`, `valid_to`,
+`is_current` and the source file. `valid_to` is the first day a version no longer applies.
+
+**Versions from the first snapshot count as valid from the beginning of time.** That snapshot is dated after most events,
+so a strict "which version applied that day" join would match almost nothing. Later versions start on their snapshot date.
+
+**A dealer missing from a snapshot is closed.** Only accepted snapshots are used (see `landing_audit`), so a partial
+extract can't close dealers.
 
 ### Network events
 - Deduplicate on `session_id`, so a re-sent file can't count usage twice.
@@ -73,8 +99,8 @@ with `delta.feature.timestampNtz`.
 3. Price each event with the subscriber's plan and the rate in force on the event date.
 4. Set `status`:
    - `BILLED`: a match exists
-   - `UNBILLED`: no match, and the BRMS file for that date has arrived
-   - `PENDING`: no match, but that date's BRMS file hasn't arrived. Without this, one late file would look like a
+   - `UNBILLED`: no match, and the BRMS file for that date arrived complete
+   - `PENDING`: no match, but that date's BRMS file is missing or held. Without this, one late file would look like a
      full day of leakage.
 5. Also store the difference between billed and expected amount, which catches under-billing.
 
@@ -97,7 +123,8 @@ Clustering is measured within each day.
 Impact = outgoing (MO) calls × (₦50 − ₦8). The brief says "calls"; incoming calls aren't bypassed traffic.
 
 ### Q3: `sim_dormancy`
-- `is_judgeable`: activated at least 30 days before the last date covered by both NOS and RVMS, and the subscriber is known.
+- `is_judgeable`: all 24 NOS hours and the RVMS file were accepted for every day from activation to 30 days after it, and
+  the subscriber is known.
 - `is_dormant`: no NOS or RVMS event from the activation date to 30 days after it. NULL when that can't be known yet:
   missing data must not count against a dealer.
 - The commission comes from the activation. Gold adds the dealer's details from the version valid on that date.
@@ -136,7 +163,7 @@ Each step is checked against the table above before the next one starts.
 4. `sim_daily_activity` and `sim_box_labels` (Q2, done). All 5 SIM boxes found, no false alarms. The planted SIM boxes
    are clear-cut, so this proves the logic, not how it would score on real traffic.
 5. `sim_dormancy` (Q3, done). Flags exactly the 15 planted dealers.
-6. `dealers` as SCD2. Real changes arrive with B12.
+6. `dealers` as SCD2 (done). One snapshot so far, so no change has been recorded yet. Real changes arrive with B12.
 
 ## Decisions (all taken as recommended)
 1. **Subscriber history.** Recommended: keep only the current record for now. If a subscriber changes plan, older usage

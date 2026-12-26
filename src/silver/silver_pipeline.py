@@ -15,15 +15,110 @@ SILVER = {"quality": "silver"}
 SILVER_WITH_TIMES = {**SILVER, "delta.feature.timestampNtz": "supported"}
 
 
-def latest_snapshot(table):
-    """Rows from the newest CRM snapshot. Bronze keeps every daily full extract.
+# ── Which landed files can be trusted ────────────────────────────────────────
+# One row per delivered file:
+#   ACCEPTED    use it
+#   SUPERSEDED  a newer good delivery covers the same period
+#   HELD        do not use it; hold_reason says why
+# A CRM snapshot over 10% smaller than the last good one is held, because every
+# missing dealer would be closed. A person can approve it if the drop is real.
+# tests/test_landing_audit.py runs this statement on made-up deliveries.
+LANDING_AUDIT_SQL = """
+WITH landed AS (
+    SELECT source, period_date, period_hour, file_name, record_count AS expected_count, exported_at
+    FROM {manifests} WHERE record_type = 'MANIFEST'
+),
+approvals AS (
+    SELECT file_name, max(approved_by) AS approved_by FROM {manifests} WHERE record_type = 'APPROVAL' GROUP BY file_name
+),
+compared AS (
+    SELECT
+        coalesce(l.source, f.source) AS source,
+        coalesce(l.period_date, to_date(regexp_extract(f.file_name, '([0-9]{{8}})', 1), 'yyyyMMdd')) AS period_date,
+        l.period_hour,
+        coalesce(l.file_name, f.file_name) AS file_name,
+        l.expected_count,
+        coalesce(f.actual_count, 0) AS actual_count,
+        l.exported_at,
+        a.approved_by,
+        CASE WHEN l.source IS NULL THEN 'NO_MANIFEST'
+             WHEN coalesce(f.actual_count, 0) <> l.expected_count THEN 'COUNT_MISMATCH' END AS problem
+    FROM landed l
+    FULL JOIN {files} f ON l.source = f.source AND l.file_name = f.file_name
+    LEFT JOIN approvals a ON a.file_name = coalesce(l.file_name, f.file_name)
+),
+shrunk AS (  -- walk through each CRM object's snapshots in order, remembering the last good size
+    SELECT source, aggregate(
+        array_sort(collect_list(struct(period_date, exported_at, file_name, expected_count, approved_by))),
+        CAST((NULL, array()) AS STRUCT<last_good: BIGINT, held: ARRAY<STRING>>),
+        (acc, x) -> CASE WHEN x.expected_count < 0.9 * acc.last_good AND x.approved_by IS NULL
+            THEN CAST(struct(acc.last_good, array_append(acc.held, x.file_name)) AS STRUCT<last_good: BIGINT, held: ARRAY<STRING>>)
+            ELSE CAST(struct(x.expected_count, acc.held) AS STRUCT<last_good: BIGINT, held: ARRAY<STRING>>) END,
+        acc -> acc.held) AS held_files
+    FROM compared WHERE problem IS NULL AND source LIKE 'crm%' GROUP BY source
+),
+judged AS (
+    SELECT c.*, CASE WHEN problem IS NOT NULL THEN problem
+                     WHEN array_contains(s.held_files, c.file_name) THEN 'SHRANK_OVER_10_PERCENT' END AS hold_reason
+    FROM compared c LEFT JOIN shrunk s ON c.source = s.source
+)
+SELECT source, period_date, period_hour, file_name, expected_count, actual_count,
+    CASE WHEN hold_reason IS NOT NULL THEN 'HELD'
+         WHEN row_number() OVER (PARTITION BY source, period_date, period_hour, hold_reason IS NULL
+                                 ORDER BY exported_at DESC) = 1 THEN 'ACCEPTED'
+         ELSE 'SUPERSEDED' END AS status,
+    hold_reason, approved_by, exported_at
+FROM judged
+"""
 
-    The date comes from the file name (crm_subscribers_YYYYMMDD.json). A name
-    without a date fails the run: guessing which snapshot is newest is worse.
-    """
-    df = spark.read.table(f"{BRONZE}.{table}").withColumn(
+AUDITED_TABLES = {
+    "nos": "network_events_raw",
+    "rvms": "recharge_events_raw",
+    "brms": "brms_billing_raw",
+    "crm_dealers": "crm_dealers_raw",
+    "crm_subscribers": "crm_subscribers_raw",
+    "crm_activations": "crm_activations_raw",
+}
+
+
+def audit_landing():
+    """The audit, worked out from Bronze alone, so any table can use it."""
+    files = " UNION ALL ".join(
+        f"SELECT '{source}' AS source, _source_file_name AS file_name, count(*) AS actual_count "
+        f"FROM {BRONZE}.{table} GROUP BY _source_file_name"
+        for source, table in AUDITED_TABLES.items()
+    )
+    return spark.sql(LANDING_AUDIT_SQL.format(manifests=f"{BRONZE}.landing_manifests_raw", files=f"({files})"))
+
+
+@dp.materialized_view(
+    name="landing_audit",
+    comment="Every delivered file, whether Silver used it, and why not if it was held.",
+    table_properties=SILVER,
+)
+@dp.expect("not_held", "status <> 'HELD'")  # a failure here needs a person to look at hold_reason
+def landing_audit():
+    return audit_landing()
+
+
+def accepted_rows(source):
+    """Bronze rows of one source, from accepted files only."""
+    accepted = audit_landing().where((col("source") == source) & (col("status") == "ACCEPTED"))
+    return spark.read.table(f"{BRONZE}.{AUDITED_TABLES[source]}").join(
+        broadcast(accepted.select(col("file_name").alias("_source_file_name"))), "_source_file_name", "left_semi"
+    )
+
+
+def with_snapshot_date(source):
+    """Accepted CRM snapshots with their date, read from the file name (crm_dealers_YYYYMMDD__...)."""
+    return accepted_rows(source).withColumn(
         "snapshot_date", to_date(regexp_extract("_source_file_name", r"(\d{8})", 1), "yyyyMMdd")
     )
+
+
+def latest_snapshot(source):
+    """Rows from the newest accepted CRM snapshot. Bronze keeps every daily full extract."""
+    df = with_snapshot_date(source)
     newest = df.agg(max_("snapshot_date").alias("snapshot_date"))
     return df.join(newest, "snapshot_date")
 
@@ -73,7 +168,7 @@ def subscribers():
     same_number = Window.partitionBy("MSISDN__c")
     newest_first = same_number.orderBy(col("activation_date").desc_nulls_last(), col("Name").desc())
     return (
-        latest_snapshot("crm_subscribers_raw")
+        latest_snapshot("crm_subscribers")
             .withColumn("activation_date", expr("try_cast(Activation_Date__c AS DATE)"))
             .withColumn("crm_record_count", count("*").over(same_number))
             .withColumn("_rank", row_number().over(newest_first))
@@ -108,7 +203,7 @@ def subscribers():
 @dp.expect("valid_commission", "commission_ngn IS NOT NULL AND commission_ngn >= 0")
 def sim_activations():
     return (
-        latest_snapshot("crm_activations_raw")
+        latest_snapshot("crm_activations")
             # Salesforce labels this +0000, but it is Lagos clock time like every
             # other source. Drop the label rather than convert, or activations
             # near midnight would move to the wrong day.
@@ -188,7 +283,7 @@ def tariff_rates():
     WHEN 'DATA_SESSION' THEN coalesce(data_volume_kb >= 0, false)
     ELSE true END""")  # the amount Q1 prices: minutes for calls, volume for data
 def network_events():
-    events = latest_per_key(spark.read.table(f"{BRONZE}.network_events_raw"), "session_id").select(
+    events = latest_per_key(accepted_rows("nos"), "session_id").select(
         "session_id",
         # The brief says the format changed in 2024 but our data has only the
         # new one. Anything else is labelled, not guessed at.
@@ -227,7 +322,7 @@ def network_events():
 @dp.expect("valid_time", "event_ts IS NOT NULL AND event_date <=> to_date(event_ts)")
 @dp.expect("valid_amount", "amount_ngn IS NOT NULL AND amount_ngn >= 0")
 def recharge_events():
-    events = latest_per_key(spark.read.table(f"{BRONZE}.recharge_events_raw"), "event_id").select(
+    events = latest_per_key(accepted_rows("rvms"), "event_id").select(
         "event_id",
         "msisdn_hash",
         "event_type",
@@ -257,7 +352,7 @@ def recharge_events():
 @dp.expect("valid_date", "billing_date IS NOT NULL")
 @dp.expect("valid_status", "rating_status IS NOT NULL AND rating_status IN ('RATED', 'ADJUSTED')")
 def billing_records():
-    return latest_per_key(spark.read.table(f"{BRONZE}.brms_billing_raw"), "invoice_line_id").select(
+    return latest_per_key(accepted_rows("brms"), "invoice_line_id").select(
         "invoice_line_id",
         "cdr_id",
         "msisdn_hash",
@@ -290,12 +385,11 @@ def billing_reconciliation():
         sum_("rated_amount_ngn").alias("billed_amount_ngn"),
         count("*").alias("invoice_line_count"),
     )
-    # Days whose BRMS file has arrived. Without this, one late file would look
-    # like a whole day of leakage.
-    billed_days = billing.select(
-        to_date(regexp_extract("_source_file_name", r"(\d{8})", 1), "yyyyMMdd").alias("event_date"),
-        expr("true").alias("bill_file_arrived"),
-    ).where("event_date IS NOT NULL").distinct()
+    # Days whose BRMS file arrived complete. Without this, one late or partial
+    # file would look like a whole day of leakage.
+    billed_days = spark.read.table("landing_audit").where("source = 'brms' AND status = 'ACCEPTED'").select(
+        col("period_date").alias("event_date"), expr("true").alias("bill_file_arrived")
+    )
 
     customers = spark.read.table("subscribers").select("subscriber_id", "segment", "tariff_plan_id")
     rates = spark.read.table("tariff_rates").select(
@@ -427,11 +521,11 @@ def sim_dormancy():
     network = spark.read.table("network_events")
     recharges = spark.read.table("recharge_events")
 
-    # The last day covered by BOTH sources. If top-ups arrive late, a SIM that was
-    # only topped up would otherwise look dormant.
-    data_end = network.agg(max_("event_date").alias("network_end")).crossJoin(
-        recharges.agg(max_("event_date").alias("recharge_end"))
-    ).select(expr("CASE WHEN network_end < recharge_end THEN network_end ELSE recharge_end END").alias("data_end_date"))
+    # Days with all 24 NOS hours and the RVMS file. A SIM that was only topped up
+    # would look dormant if that day's top-ups were missing.
+    complete_days = spark.read.table("landing_audit").where("status = 'ACCEPTED'").groupBy("period_date").agg(
+        expr("count_if(source = 'nos')").alias("nos_hours"), expr("count_if(source = 'rvms')").alias("rvms_files")
+    ).where("nos_hours = 24 AND rvms_files = 1").select("period_date")
 
     # Any sign of life counts: calls, texts and data in either direction, or a top-up.
     activity = network.select("subscriber_id", "event_date").unionByName(
@@ -452,10 +546,16 @@ def sim_dormancy():
             .groupBy("activation_id")
             .agg(sum_("events").alias("events_in_window"), expr("min(event_date)").alias("first_activity_date"))
     )
+    covered = (
+        activations.select("activation_id", "activation_date", "window_end_date")
+            .join(broadcast(complete_days), expr("period_date BETWEEN activation_date AND window_end_date"))
+            .groupBy("activation_id").agg(count("*").alias("complete_days"))
+    )
     return (
-        activations.join(used, "activation_id", "left").crossJoin(data_end)
-            # Too new to judge until the data covers the whole 30 days.
-            .withColumn("is_judgeable", expr("is_known_subscriber AND coalesce(window_end_date <= data_end_date, false)"))
+        activations.join(used, "activation_id", "left").join(covered, "activation_id", "left")
+            # Every day of the window must be complete. That leaves out SIMs that are
+            # too new, and SIMs whose usage may be in a file we don't have.
+            .withColumn("is_judgeable", expr(f"is_known_subscriber AND coalesce(complete_days = {DORMANCY_DAYS + 1}, false)"))
             # NULL means unknown. Missing data must not count against a dealer.
             .withColumn("is_dormant", expr("CASE WHEN events_in_window > 0 THEN false WHEN is_judgeable THEN true END"))
             .select(
@@ -473,6 +573,85 @@ def sim_dormancy():
                 expr("coalesce(events_in_window, 0)").alias("events_in_window"),
                 "first_activity_date",
                 "commission_ngn",
+                "_source_file_name",
+            )
+    )
+
+
+# ── CRM: Dealers (full history, SCD type 2) ──────────────────────────────────
+# A dealer's tier and commission rate can change. Keeping each version means a
+# commission is judged against the terms on the day, not today's terms.
+def next_dealer_snapshot(last_version):
+    """Hand over dealer snapshots one at a time, oldest first. None when there are no more."""
+    snapshots = with_snapshot_date("crm_dealers").withColumn("version", expr("string(snapshot_date)"))
+    if last_version is not None:
+        snapshots = snapshots.where(col("version") > last_version)
+    version = snapshots.selectExpr("min(version) AS version").first()["version"]
+    if version is None:
+        return None
+    # Typed here, so a formatting change (0.03 to 0.0300) is not a new version.
+    # File details are left out, or every daily file would look like a change.
+    dealers = snapshots.where((col("version") == version) & col("Name").isNotNull()).select(
+        col("Name").alias("dealer_id"),
+        col("Dealer_Name__c").alias("dealer_name"),
+        col("Dealer_Type__c").alias("dealer_type"),
+        col("State_Code__c").alias("state_code"),
+        col("LGA_Code__c").alias("lga"),
+        col("Commission_Tier__c").alias("commission_tier"),
+        expr("try_cast(Commission_Rate__c AS DECIMAL(6,4))").alias("commission_rate"),
+        col("Status__c").alias("status"),
+        expr("try_cast(Activation_Date__c AS DATE)").alias("activation_date"),
+    )
+    return dealers, version
+
+
+dp.create_streaming_table(
+    name="dealers_scd2",
+    comment="Dealer versions as Databricks maintains them from the daily CRM snapshots. Use the dealers table instead.",
+    table_properties=SILVER,
+)
+dp.create_auto_cdc_from_snapshot_flow(
+    target="dealers_scd2", source=next_dealer_snapshot, keys=["dealer_id"], stored_as_scd_type=2
+)
+
+
+# To find the version for a date: date >= valid_from AND (valid_to IS NULL OR date < valid_to)
+@dp.materialized_view(
+    name="dealers",
+    comment="One row per dealer version. valid_to is the first day the version no longer applies, NULL if it still does.",
+    table_properties=SILVER,
+)
+@dp.expect("valid_rate", "commission_rate IS NOT NULL AND commission_rate BETWEEN 0 AND 1")
+@dp.expect("valid_tier", "commission_tier IS NOT NULL AND commission_tier IN ('STANDARD', 'SILVER', 'GOLD', 'PLATINUM')")
+@dp.expect("has_location", "state_code IS NOT NULL AND lga IS NOT NULL")
+@dp.expect("has_status", "status IS NOT NULL")
+def dealers():
+    # The file that first showed each version, so it can be traced to its source.
+    files = with_snapshot_date("crm_dealers").groupBy("snapshot_date").agg(
+        max_("_source_file_name").alias("_source_file_name")
+    )
+    first = files.agg(expr("min(snapshot_date)").alias("first_snapshot_date"))
+    return (
+        spark.read.table("dealers_scd2")
+            .withColumn("snapshot_date", expr("CAST(__START_AT AS DATE)"))
+            .join(files, "snapshot_date", "left")
+            .crossJoin(first)
+            .select(
+                "dealer_id",
+                "dealer_name",
+                "dealer_type",
+                "state_code",
+                "lga",
+                "commission_tier",
+                "commission_rate",
+                "status",
+                "activation_date",
+                # History starts at our first snapshot, which is later than most
+                # events. Those first versions count as valid from the beginning.
+                expr("CASE WHEN snapshot_date = first_snapshot_date THEN DATE'1900-01-01' ELSE snapshot_date END").alias("valid_from"),
+                expr("CAST(__END_AT AS DATE)").alias("valid_to"),
+                expr("__END_AT IS NULL").alias("is_current"),
+                "snapshot_date",
                 "_source_file_name",
             )
     )
