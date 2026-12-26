@@ -118,6 +118,36 @@ class LandingTest(unittest.TestCase):
         self.run_export(lambda day: seen.append(day) or [hours([1])])
         self.assertEqual(seen, [date(2026, 2, 7), date(2026, 2, 8), date(2026, 2, 9), date(2026, 2, 10)])
 
+    def deliver(self, day, sent):
+        self.volume.files[f"{landing.LANDING_ROOT}/manifests/rvms/rvms_{day:%Y%m%d}__{sent:%Y%m%dT%H%M%SZ}.json"] = ""
+
+    def test_old_day_is_found_only_if_changed_after_its_last_delivery(self):
+        sent = datetime(2026, 2, 1, 2, 0, tzinfo=timezone.utc)
+        untouched, corrected, resent, never_sent, during = (date(2026, 1, d) for d in (10, 11, 12, 13, 14))
+        for day in (untouched, corrected, resent, during):
+            self.deliver(day, sent)
+        self.deliver(resent, sent + timedelta(days=5))
+        changes = {untouched: sent - timedelta(days=9), corrected: sent + timedelta(days=2),
+                   resent: sent + timedelta(days=2), never_sent: sent - timedelta(days=9),
+                   during: sent - timedelta(minutes=5)}  # saved while that day was being read
+        self.assertEqual(landing.days_changed_since_delivery("rvms", changes), [corrected, never_sent, during])
+
+    def test_scheduled_run_also_sends_older_changed_days(self):
+        seen = []
+        extract = lambda day: seen.append(day) or [hours([1])]
+        old = date(2026, 1, 20)
+        self.assertEqual(self.run_export(extract, changed_days=lambda: [old, date(2026, 2, 9)]), 0)
+        self.assertEqual(seen, [old] + [date(2026, 2, d) for d in (7, 8, 9, 10)])
+        seen.clear()
+        self.run_export(extract, "--date", str(DAY), changed_days=lambda: [old])
+        self.assertEqual(seen, [DAY])  # a named day means that day only
+
+    def test_failed_search_for_changes_is_reported_but_recent_days_still_go(self):
+        def broken():
+            raise RuntimeError("source down")
+        self.assertEqual(self.run_export(lambda day: [hours([1])], changed_days=broken), 1)
+        self.assertEqual(len(self.volume.named("/manifests/")), 4)
+
     def test_yesterday_uses_lagos_time(self):
         # 23:30 UTC on the 10th is already 00:30 on the 11th in Lagos
         self.assertEqual(landing.yesterday(datetime(2026, 2, 10, 23, 30, tzinfo=timezone.utc)), DAY)

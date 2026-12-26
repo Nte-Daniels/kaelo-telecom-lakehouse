@@ -12,6 +12,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -23,6 +24,9 @@ CATALOG = os.getenv("KAELO_CATALOG", "kaelo_dev")
 LANDING_ROOT = f"dbfs:/Volumes/{CATALOG}/bronze/raw_landing"
 LAGOS = timezone(timedelta(hours=1))  # WAT has no daylight saving
 LOOKBACK_DAYS = 3
+# A change can be saved in the source while its day is being read, and clocks differ a little.
+# Changes this close to a delivery are looked at again. If they were included, nothing is sent.
+DELIVERY_OVERLAP = timedelta(minutes=10)
 
 
 class ExportError(Exception):
@@ -69,6 +73,25 @@ def landed_checksums(source, day):
             entry = json.loads(line)
             checksums[entry["extract_name"]] = entry["content_sha256"]
     return checksums
+
+
+def days_changed_since_delivery(source, last_changes):
+    """Days whose newest change is later than their last delivery, or that were never delivered.
+
+    last_changes is {day: time of the newest change in the source}. Works for a
+    change of any age, and a day that failed before stays on the list until it lands.
+    """
+    folder = f"{LANDING_ROOT}/manifests/{source}"
+    databricks("fs", "mkdir", folder)
+    delivered = {}
+    for name in databricks("fs", "ls", folder).split():
+        found = re.fullmatch(rf"{source}_(\d{{8}})__(\d{{8}}T\d{{6}}Z)\.json", name)
+        if found:
+            day = datetime.strptime(found[1], "%Y%m%d").date()
+            sent = datetime.strptime(found[2], "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc)
+            delivered[day] = max(sent, delivered.get(day, sent))
+    return sorted(day for day, changed in last_changes.items()
+                  if day not in delivered or changed > delivered[day] - DELIVERY_OVERLAP)
 
 
 def manifest_entry(extract, day, file_name, exported_at):
@@ -121,8 +144,11 @@ def land(extracts, day):
     return len(uploads)
 
 
-def run(extract_day, description, lookback=LOOKBACK_DAYS):
-    """Command line for an export. extract_day(day) returns a list of extract lists, one per source."""
+def run(extract_day, description, lookback=LOOKBACK_DAYS, changed_days=None):
+    """Command line for an export. extract_day(day) returns a list of extract lists, one per source.
+
+    changed_days() returns older days that need sending again. Only a scheduled run asks for them.
+    """
     parser = argparse.ArgumentParser(description=description)
     parser.add_argument("--date", type=date.fromisoformat,
                         help=f"one day only. Default: yesterday in Lagos, plus a recheck of the {lookback} days before")
@@ -143,6 +169,17 @@ def run(extract_day, description, lookback=LOOKBACK_DAYS):
         rechecks = set(days[:-1])
 
     failed = 0
+    if changed_days and not (args.backfill_start or args.date):
+        try:
+            older = [day for day in changed_days() if day < days[0]]
+            if older:
+                print(f"Changed since they were last sent: {', '.join(map(str, older))}")
+            days = older + days
+        except Exception as error:  # the recent days still go out, but the run counts as failed
+            failed += 1
+            print(f"FAILED to look for older changes: {error}", file=sys.stderr)
+
+    failed_days = 0
     for day in days:
         try:
             sources = extract_day(day)
@@ -157,7 +194,7 @@ def run(extract_day, description, lookback=LOOKBACK_DAYS):
             if day in rechecks and isinstance(error, ExportError) and "no records at all" in str(error):
                 print(f"WARNING {day}: {error} (still missing)")
                 continue
-            failed += 1
+            failed_days += 1
             print(f"FAILED {day}: {error}", file=sys.stderr)
-    print(f"{len(days) - failed} of {len(days)} days OK")
-    sys.exit(1 if failed else 0)
+    print(f"{len(days) - failed_days} of {len(days)} days OK")
+    sys.exit(1 if failed or failed_days else 0)

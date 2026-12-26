@@ -661,6 +661,21 @@ def to_db_rows(df: pd.DataFrame) -> list[tuple]:
     return list(clean.itertuples(index=False, name=None))
 
 
+# RVMS stamps every change itself, so no program can forget to. The export uses it
+# to find late changes. Safe to run again, and it upgrades a table made before this
+# existed: those rows get the time they were loaded, the last change we know of.
+RVMS_CHANGE_TRACKING = """
+    ALTER TABLE ncon_rvms.recharge_events ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ;
+    UPDATE ncon_rvms.recharge_events SET updated_at = coalesce(created_at AT TIME ZONE 'UTC', now())
+        WHERE updated_at IS NULL;
+    ALTER TABLE ncon_rvms.recharge_events ALTER COLUMN updated_at SET NOT NULL;
+    CREATE OR REPLACE FUNCTION ncon_rvms.stamp_updated_at() RETURNS trigger LANGUAGE plpgsql AS
+        $$ BEGIN NEW.updated_at := clock_timestamp(); RETURN NEW; END $$;
+    CREATE OR REPLACE TRIGGER stamp_updated_at BEFORE INSERT OR UPDATE ON ncon_rvms.recharge_events
+        FOR EACH ROW EXECUTE FUNCTION ncon_rvms.stamp_updated_at();
+"""
+
+
 def push_to_neon(network_events: pd.DataFrame, recharge_events: pd.DataFrame):
     log.info("Connecting to Neon PostgreSQL...")
     conn = psycopg2.connect(
@@ -714,6 +729,7 @@ def push_to_neon(network_events: pd.DataFrame, recharge_events: pd.DataFrame):
             created_at           TIMESTAMP       DEFAULT NOW()
         );
     """)
+    cur.execute(RVMS_CHANGE_TRACKING)
     conn.commit()
 
     # Insert network events in batches

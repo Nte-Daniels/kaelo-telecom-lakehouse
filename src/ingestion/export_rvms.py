@@ -1,17 +1,18 @@
 """
 Exports RVMS recharge events from Neon to daily files.
 
-The brief describes a CDC feed. RVMS has no updated_at column, so this sends
-whole days instead and resends a day if any record in it changed during the
-3-day recheck. Older changes are not noticed (C11).
+The brief describes a CDC feed. This sends whole days instead, and sends a day
+again when any top-up in it changed after its last delivery, however old it is.
+RVMS stamps updated_at itself (see generate_all.py), and marks a reversed top-up
+as DELETE. A row physically removed from RVMS would not be noticed.
 
-  python src/ingestion/export_rvms.py                     yesterday, plus changes in the 3 days before
+  python src/ingestion/export_rvms.py                     yesterday, plus every older day that changed
   python src/ingestion/export_rvms.py --date 2026-02-10   one day
 """
 import json
 
-from landing import Extract, run
-from neon import fetch_day
+from landing import Extract, days_changed_since_delivery, run
+from neon import fetch, fetch_day
 
 SQL = """
     SELECT event_id, op_type, msisdn_hash, event_type, voucher_pin_hash,
@@ -34,5 +35,10 @@ def extract_day(day):
     return [[Extract("rvms", "rvms", f"rvms_events_{day:%Y%m%d}", "json", lines)]]
 
 
+def changed_days():
+    rows = fetch("SELECT event_ts::date AS day, max(updated_at) AS changed FROM ncon_rvms.recharge_events GROUP BY 1")
+    return days_changed_since_delivery("rvms", {row["day"]: row["changed"] for row in rows})
+
+
 if __name__ == "__main__":
-    run(extract_day, "Export RVMS recharge events")
+    run(extract_day, "Export RVMS recharge events", changed_days=changed_days)
