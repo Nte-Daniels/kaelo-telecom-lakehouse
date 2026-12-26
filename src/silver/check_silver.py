@@ -16,9 +16,9 @@ B, S = "kaelo_dev.bronze", "kaelo_dev.silver"
 
 # name, SQL returning one row, expected row (values compared as text)
 CHECKS = [
-    ("landing_audit: all 1,069 files accepted, none held, counts equal to the sources",
+    ("landing_audit: all 1,072 files accepted, none held, counts equal to the sources",
      f"""SELECT count(*), count_if(status = 'ACCEPTED'), count_if(status = 'HELD'),
-         count_if(expected_count = actual_count) FROM {S}.landing_audit""", ["1069", "1069", "0", "1069"]),
+         count_if(expected_count = actual_count) FROM {S}.landing_audit""", ["1072", "1072", "0", "1072"]),
     ("subscribers: 1,000 rows, one per ID and per number",
      f"SELECT count(*), count(DISTINCT subscriber_id), count(DISTINCT msisdn_hash) FROM {S}.subscribers",
      ["1000", "1000", "1000"]),
@@ -37,7 +37,8 @@ CHECKS = [
      f"SELECT count(*), count(DISTINCT activation_id), count(activated_at), count(commission_ngn) FROM {S}.sim_activations",
      ["500", "500", "500", "500"]),
     ("sim_activations: dates and commission unchanged from Bronze",
-     f"""SELECT count(*) FROM {S}.sim_activations a JOIN {B}.crm_activations_raw r ON a.activation_id = r.Name
+     f"""SELECT count(*) FROM {S}.sim_activations a JOIN {B}.crm_activations_raw r
+         ON a.activation_id = r.Name AND a._source_file_name = r._source_file_name
          WHERE string(a.activation_date) = substr(r.Activation_Timestamp__c, 1, 10)
          AND a.commission_ngn = double(r.Activation_Commission_NGN__c)""", ["500"]),
     ("cell_towers: 9,000 rows, one per cell",
@@ -128,7 +129,8 @@ CHECKS = [
          GROUP BY 1 HAVING count_if(is_dormant) / count(*) > 0.30)""", ["15", "true"]),
     ("Q3: the same dormant SIMs are found straight from Bronze, without Silver",
      f"""SELECT count(*), count(b.id), count(q.id) FROM
-         (SELECT a.Name AS id FROM {B}.crm_activations_raw a JOIN {B}.crm_subscribers_raw s ON a.Subscriber_ID__c = s.Name
+         (SELECT a.Name AS id FROM (SELECT DISTINCT Name, Subscriber_ID__c, Activation_Timestamp__c FROM {B}.crm_activations_raw) a
+          JOIN (SELECT DISTINCT Name, MSISDN__c FROM {B}.crm_subscribers_raw) s ON a.Subscriber_ID__c = s.Name
           LEFT ANTI JOIN (SELECT msisdn_hash, event_date FROM {B}.network_events_raw
                           UNION ALL SELECT msisdn_hash, event_date FROM {B}.recharge_events_raw) e
           ON e.msisdn_hash = sha2(s.MSISDN__c, 256)
@@ -141,6 +143,10 @@ CHECKS = [
          AND window_end_date IS NOT NULL AND commission_ngn >= 0, false)""", ["0"]),
     ("dealers: 150 current versions, one per dealer",
      f"SELECT count(*), count(DISTINCT dealer_id) FROM {S}.dealers WHERE is_current", ["150", "150"]),
+    ("dealers: 154 versions, 4 closed on 11 February, 146 dealers with a single version",
+     f"""SELECT count(*), count_if(valid_to = DATE'2026-02-11'), count_if(valid_to IS NOT NULL),
+         (SELECT count(*) FROM (SELECT dealer_id FROM {S}.dealers GROUP BY 1 HAVING count(*) = 1)) FROM {S}.dealers""",
+     ["154", "4", "4", "146"]),
     ("dealers: every row of every CRM snapshot matches exactly one version valid that day",
      f"""SELECT count(*) = (SELECT count(*) FROM {B}.crm_dealers_raw), count(DISTINCT r.Name, r._source_file_name) = count(*)
          FROM {B}.crm_dealers_raw r JOIN {S}.dealers d ON r.Name = d.dealer_id

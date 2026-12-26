@@ -1,6 +1,6 @@
 # Silver design
 
-Status: approved. All six build steps are done. Dealer changes are still to be tested with B12. Check with `python src/silver/check_silver.py`.
+Status: approved. All six build steps are done, and dealer changes are tested with a second CRM snapshot (B12). Check with `python src/silver/check_silver.py`.
 
 ## Purpose
 Bronze holds what each source sent. Silver turns that into one trusted, joined version that answers the three
@@ -163,7 +163,8 @@ Each step is checked against the table above before the next one starts.
 4. `sim_daily_activity` and `sim_box_labels` (Q2, done). All 5 SIM boxes found, no false alarms. The planted SIM boxes
    are clear-cut, so this proves the logic, not how it would score on real traffic.
 5. `sim_dormancy` (Q3, done). Flags exactly the 15 planted dealers.
-6. `dealers` as SCD2 (done). One snapshot so far, so no change has been recorded yet. Real changes arrive with B12.
+6. `dealers` as SCD2 (done). `apply_dealer_changes.py` changed 4 dealers for the 11 February snapshot: 154 versions,
+   and activations before that day still use the old terms.
 
 ## Decisions (all taken as recommended)
 1. **Subscriber history.** Recommended: keep only the current record for now. If a subscriber changes plan, older usage
