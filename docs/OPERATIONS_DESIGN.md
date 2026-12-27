@@ -93,8 +93,10 @@ company would leave it at 0.
 4. `kaelo_readiness` and the alerts, each tested by a failure (done: late figures, a failed check, three held files, and
    a day whose only billing file was held, which showed as pending and not as lost revenue)
 5. Tests on every push: `tests.yml`, which needs no passwords. The one test that logs in to Databricks is in `tests/databricks`
-6. Production: create, load 46 days, compare every table with dev
+   (done: a branch broken on purpose failed on GitHub and sent its email)
+6. Production: create, load 46 days, compare every table with dev (done: all 22 Silver and Gold tables identical, 1,623,286 rows)
 7. The nightly schedule. Three nights are replayed one after another by hand, then one real night proves that it starts by itself
+   (16 to 18 February replayed on 27 December 2026, each matching the simulator's prediction; the schedule is on since 28 December)
 
 ## Limits
 - Free Edition has no uptime guarantee, one active pipeline per type, and a daily compute quota shared with the other projects
