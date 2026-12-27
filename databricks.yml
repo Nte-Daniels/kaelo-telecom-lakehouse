@@ -195,3 +195,4 @@ targets:
     variables:
       catalog: kaelo_prod
       name_suffix: _prod
+      schedule_status: UNPAUSED   # the 05:00 check; the nightly run itself is switched on in GitHub
