@@ -58,24 +58,32 @@ in the repo. The schedule of `kaelo_readiness` is written but paused until step 
 - The existing dev pipelines are linked to the bundle, not recreated, so their tables and history stay. Read `databricks bundle
   plan` before every deploy: it must not delete or recreate a pipeline.
 - Only `src/bronze`, `src/silver` and `src/gold` are uploaded to Databricks.
-- `kaelo_prod` is empty. It gets the same 44 days through the normal exports, then runs nightly. Dev runs only when asked.
-- **On every push:** unit tests, generator checks and bundle validation. **To production:** only by a button in GitHub.
+- `kaelo_prod` starts with the same 46 days as dev, then runs nightly. Dev runs only when asked. NOS, RVMS and BRMS were loaded
+  through the normal exports. Salesforce can't replay past days, so the daily CRM snapshots were copied from dev's landing
+  folder (`copy_crm_history.py`): they are the only record of when a dealer or plan changed.
+- `prevent_destroy` guards every schema, volume and pipeline, because deleting one would delete its data.
+- **On every push** (`tests.yml`): unit tests, generator checks, a linter and a check of `databricks.yml`. No passwords.
+- **To production** (`deploy.yml`): only by a button in GitHub, only from `master`, only after the tests pass, and never if the plan
+  would delete or recreate something. The first deployment was made by hand, to create production.
 
 ## A day of data for every night
-The data ends on 13 February 2026, so a real nightly run would find nothing and fail. A setting, `KAELO_DAYS_BEHIND`, makes the
-exports treat the data as if it were running that many days late. With 315, the run of 27 December 2026 processes
-14 February, and each night the next day. A real company would leave it at 0.
+The data is from early 2026, so a real nightly run would find nothing and fail. A setting, `KAELO_DAYS_BEHIND`, makes the exports
+treat the data as if it were running that many days late. With 311, the run of 28 December 2026 processes 19 February, and
+each night the next day. It is written in `nightly.yml` and `databricks.yml`, and a test checks that the two agree. A real
+company would leave it at 0.
 
 - `simulate_day.py --load` makes that day's data first, and any day a missed night left out. It is a separate step, so it can be
   removed without touching the pipeline. More than 7 missing days stops it, because that means a wrong setting.
 - BRMS files lived on the laptop, where GitHub can't see them. They now arrive in the Volume `bronze.brms_dropoff`, which plays the
   part of the billing server. Each environment has its own. Neon and Salesforce are shared, so when dev needs days that only
   production's simulator made, `BRMS_DROP_FOLDER` lets it read production's folder; otherwise those days would look unbilled.
-- Neon grows by about 5MB a day and has 297MB left: about 59 nights. The simulator stops with an error at 450MB, before the limit.
+- Neon grows by about 5MB a day, so there is room until about the middle of February 2027. The simulator stops with an error at 450MB, before the limit.
 
 ## Secrets (entered by Daniel, never in chat or the repo)
-- GitHub: the Neon login, the Salesforce key, `MSISDN_HASH_KEY`, and a Databricks access token.
-- Databricks: none. The token expires, so its date goes on the calendar; an expired token shows up as a missed run at 05:00.
+- GitHub: the Neon login, the Salesforce key, `MSISDN_HASH_KEY`, and a Databricks access token. `scripts/set_github_secrets.py`
+  sets them all without showing any. The nightly run gives the source passwords only to the step that collects data.
+- Databricks: none. The token lasts 90 days, so its date goes on the calendar; an expired token shows up as a missed run at 05:00.
+- **On and off:** the schedule does nothing until the repository variable `NIGHTLY_ENABLED` is `true`.
 
 ## Build order
 1. Catalog as a setting, with dev unchanged and every check still passing (done)
@@ -85,15 +93,16 @@ exports treat the data as if it were running that many days late. With 315, the 
 4. `kaelo_readiness` and the alerts, each tested by a failure (done: late figures, a failed check, three held files, and
    a day whose only billing file was held, which showed as pending and not as lost revenue)
 5. Tests on every push: `tests.yml`, which needs no passwords. The one test that logs in to Databricks is in `tests/databricks`
-6. Production: create, load 44 days, compare every table with dev
-7. The nightly schedule, watched for three nights before it is called done
+6. Production: create, load 46 days, compare every table with dev
+7. The nightly schedule. Three nights are replayed one after another by hand, then one real night proves that it starts by itself
 
 ## Limits
 - Free Edition has no uptime guarantee, one active pipeline per type, and a daily compute quota shared with the other projects
   in this workspace. If the quota runs out, compute stops for the rest of the day, and with it the 05:00 check.
-- The connection test only opened connections. It didn't log in.
+- The Databricks token carries all of Daniel's rights in the workspace. A service principal with rights only on `kaelo_prod` is
+  safer, and belongs with the access rules that come next.
 
 ## Decisions (all taken as recommended)
 1. **Exports run in GitHub Actions**, so the phone number key stays out of Databricks. Recommended.
 2. **A real production copy in `kaelo_prod`** runs nightly, and dev is for changes. Recommended.
-3. **The data runs 315 days behind**, one new day each night. Recommended.
+3. **The data runs a fixed number of days behind**, one new day each night. Recommended.

@@ -1,0 +1,48 @@
+# The only way a change reaches production: press "Run workflow" on master.
+name: Deploy to production
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: production
+  cancel-in-progress: false
+
+jobs:
+  tests:
+    uses: ./.github/workflows/tests.yml
+
+  deploy:
+    needs: tests
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST }}
+      DATABRICKS_TOKEN: ${{ secrets.DATABRICKS_TOKEN }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.13"
+      - uses: databricks/setup-cli@29d6ef6fff8633171b332ddf59dcf0989cb3c42f  # v1.33.0
+        with:
+          version: 1.2.1
+
+      - name: Tests that need Databricks
+        run: python -m unittest discover -s tests/databricks
+
+      - name: What would change
+        run: |
+          set -o pipefail
+          databricks bundle validate -t prod
+          databricks bundle plan -t prod | tee plan.txt
+          if grep -qE '^(delete|recreate) ' plan.txt; then
+            echo "::error::This would delete or recreate something in production. Nothing was deployed."; exit 1
+          fi
+
+      - name: Deploy
+        run: databricks bundle deploy -t prod --fail-on-active-runs

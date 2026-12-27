@@ -4,7 +4,7 @@
 #   databricks bundle deploy -t dev
 #   databricks bundle run kaelo_daily -t dev
 #
-# kaelo_daily runs only when it is started. The schedule of kaelo_readiness is paused.
+# dev is for changes and runs only when it is started. prod is what the business reads.
 bundle:
   name: kaelo
 
@@ -23,28 +23,49 @@ variables:
     default: ""
   days_behind:
     description: 0 for a live network. This project's data is from early 2026, so its clock runs late.
-    default: "315"
+    default: "311"
   schedule_status:
     description: UNPAUSED lets kaelo_readiness run every morning by itself.
     default: PAUSED
 
+# prevent_destroy: deleting a schema, volume or pipeline would delete the data in it.
 resources:
+  schemas:
+    bronze_schema:
+      name: bronze
+      catalog_name: ${var.catalog}
+      lifecycle: {prevent_destroy: true}
+    silver_schema:
+      name: silver
+      catalog_name: ${var.catalog}
+      lifecycle: {prevent_destroy: true}
+    gold_schema:
+      name: gold
+      catalog_name: ${var.catalog}
+      lifecycle: {prevent_destroy: true}
+
   volumes:
+    # Where the exports land files. Bronze reads them from here.
+    raw_landing:
+      name: raw_landing
+      catalog_name: ${var.catalog}
+      schema_name: ${resources.schemas.bronze_schema.name}
+      volume_type: MANAGED
+      lifecycle: {prevent_destroy: true}
     # Stands in for the server where the billing system leaves its daily files.
     # export_brms.py collects them from here; no pipeline reads this folder.
     brms_dropoff:
       name: brms_dropoff
       catalog_name: ${var.catalog}
-      schema_name: bronze
+      schema_name: ${resources.schemas.bronze_schema.name}
       volume_type: MANAGED
-      lifecycle:
-        prevent_destroy: true   # it holds the only copy of the source files
+      lifecycle: {prevent_destroy: true}
 
   pipelines:
     bronze:
       name: kaelo_bronze_pipeline${var.name_suffix}
       catalog: ${var.catalog}
-      schema: bronze
+      schema: ${resources.schemas.bronze_schema.name}
       serverless: true
       photon: true
       channel: CURRENT
@@ -55,11 +76,12 @@ resources:
       libraries:
         - notebook:
             path: src/bronze/bronze_pipeline.py
+      lifecycle: {prevent_destroy: true}
 
     silver:
       name: kaelo_silver_pipeline${var.name_suffix}
       catalog: ${var.catalog}
-      schema: silver
+      schema: ${resources.schemas.silver_schema.name}
       serverless: true
       photon: true
       channel: CURRENT
@@ -70,11 +92,12 @@ resources:
       libraries:
         - notebook:
             path: src/silver/silver_pipeline.py
+      lifecycle: {prevent_destroy: true}
 
     gold:
       name: kaelo_gold_pipeline${var.name_suffix}
       catalog: ${var.catalog}
-      schema: gold
+      schema: ${resources.schemas.gold_schema.name}
       serverless: true
       photon: true
       channel: CURRENT
@@ -85,6 +108,7 @@ resources:
       libraries:
         - notebook:
             path: src/gold/gold_pipeline.py
+      lifecycle: {prevent_destroy: true}
 
   jobs:
     kaelo_daily:
@@ -161,3 +185,13 @@ targets:
     default: true
     variables:
       catalog: kaelo_dev
+
+  prod:
+    mode: production   # Databricks refuses settings that are only safe in dev
+    git:
+      branch: master   # deploying from any other branch is refused
+    workspace:
+      root_path: /Workspace/Users/${workspace.current_user.userName}/.bundle/${bundle.name}/${bundle.target}
+    variables:
+      catalog: kaelo_prod
+      name_suffix: _prod

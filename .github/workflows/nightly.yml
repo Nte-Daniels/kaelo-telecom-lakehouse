@@ -1,0 +1,77 @@
+# The nightly run: collect yesterday from the sources, then start kaelo_daily in production.
+# The exports run here and not in Databricks, so the phone number key never sits next to the hashes.
+#
+# The schedule does nothing until the repository variable NIGHTLY_ENABLED is true. That is the on/off switch.
+name: Nightly run
+
+on:
+  schedule:
+    - cron: "20 1 * * *"   # 02:20 in Lagos, which is UTC+1 all year. Not on the hour: GitHub delays those runs most.
+  workflow_dispatch:
+    inputs:
+      days_behind:
+        description: Only to replay a different day. Leave empty for the normal night.
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: production   # shared with deploy.yml: never deploy in the middle of a run
+  cancel-in-progress: false
+
+jobs:
+  nightly:
+    if: github.ref == 'refs/heads/master' && (github.event_name == 'workflow_dispatch' || vars.NIGHTLY_ENABLED == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      KAELO_CATALOG: kaelo_prod
+      KAELO_DAYS_BEHIND: ${{ inputs.days_behind || '311' }}   # the same as days_behind in databricks.yml
+      DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST }}
+      DATABRICKS_TOKEN: ${{ secrets.DATABRICKS_TOKEN }}
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.13"
+          cache: pip
+      - uses: databricks/setup-cli@29d6ef6fff8633171b332ddf59dcf0989cb3c42f  # v1.33.0
+        with:
+          version: 1.2.1
+      - run: pip install -r requirements.txt
+
+      # Only this step sees the source passwords. The key file is deleted with the machine.
+      - name: Collect yesterday from the sources
+        id: collect
+        env:
+          NEON_HOST: ${{ secrets.NEON_HOST }}
+          NEON_DATABASE: ${{ secrets.NEON_DATABASE }}
+          NEON_USER: ${{ secrets.NEON_USER }}
+          NEON_PASSWORD: ${{ secrets.NEON_PASSWORD }}
+          NEON_PORT: ${{ secrets.NEON_PORT }}
+          SF_CONSUMER_KEY: ${{ secrets.SF_CONSUMER_KEY }}
+          SF_USERNAME: ${{ secrets.SF_USERNAME }}
+          SF_LOGIN_URL: ${{ secrets.SF_LOGIN_URL }}
+          SF_PRIVATE_KEY: ${{ secrets.SF_PRIVATE_KEY }}
+          MSISDN_HASH_KEY: ${{ secrets.MSISDN_HASH_KEY }}
+        run: |
+          set +e
+          export SF_PRIVATE_KEY_PATH="$RUNNER_TEMP/salesforce.key"
+          (umask 077; printf '%s\n' "$SF_PRIVATE_KEY" > "$SF_PRIVATE_KEY_PATH")
+          failed=""
+          # This project's sources are synthetic, so each night first makes the day it will collect.
+          python src/data_generation/simulate_day.py --load || failed="simulator"
+          for source in nos rvms brms crm; do   # one broken source doesn't hold back the others
+            echo "::group::$source"
+            python "src/ingestion/export_$source.py" || failed="$failed $source"
+            echo "::endgroup::"
+          done
+          if [ -n "$failed" ]; then echo "::error::Failed: $failed"; exit 1; fi
+
+      # Runs even if a source failed: Silver leaves that source's day out, Gold marks it incomplete,
+      # and this run still ends as failed, which sends the email.
+      - name: Bronze, Silver, checks, Gold, checks
+        if: ${{ !cancelled() && (steps.collect.outcome == 'success' || steps.collect.outcome == 'failure') }}
+        run: databricks bundle run kaelo_daily -t prod
