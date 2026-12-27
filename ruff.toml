@@ -1,0 +1,6 @@
+# Real mistakes only, not style.
+exclude = ["src/data_generation/output"]
+builtins = ["spark", "dbutils"]   # Databricks provides these to a notebook
+
+[lint]
+select = ["E9", "F"]

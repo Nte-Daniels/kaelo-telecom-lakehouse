@@ -1,0 +1,58 @@
+# Runs on every push. Needs no passwords: nothing here can reach Databricks, Neon or Salesforce.
+name: Tests
+
+on:
+  push:
+  pull_request:
+  workflow_call:   # deploy.yml runs these first
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      # Actions are pinned to a commit, because a tag can be moved to other code.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
+
+      - name: No private file is in the repo
+        run: |
+          if git ls-files | grep -iE '(^|/)\.env|\.key$|\.pem$|project_brief|src/data_generation/output/'; then
+            echo "::error::These files must never be committed"; exit 1
+          fi
+
+      - name: Install
+        run: pip install -r requirements.txt -r requirements-dev.txt
+
+      - name: Undefined names, unused imports and syntax errors
+        run: ruff check .
+
+      # Catches a misspelled setting without logging in. deploy.yml validates against the real workspace.
+      - uses: databricks/setup-cli@29d6ef6fff8633171b332ddf59dcf0989cb3c42f  # v1.33.0
+        with:
+          version: 1.2.1
+      - name: databricks.yml is valid
+        run: |
+          databricks bundle schema > "$RUNNER_TEMP/bundle_schema.json"
+          check-jsonschema --schemafile "$RUNNER_TEMP/bundle_schema.json" databricks.yml
+
+      - name: Offline unit tests
+        run: python -m unittest discover -s tests
+
+      # The key only has to exist. A new random one each time shows that no check depends on the real key.
+      - name: Generated data still holds the planted leakage and fraud
+        run: |
+          export MSISDN_HASH_KEY=$(openssl rand -hex 32)
+          mkdir -p src/data_generation/output
+          python src/ingestion/generate_tower_reference.py
+          python src/ingestion/generate_tariff_reference.py
+          python src/data_generation/validate_generator.py

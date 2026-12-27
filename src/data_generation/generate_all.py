@@ -8,8 +8,6 @@ Generates and loads data for all four source systems:
 
 import os
 import sys
-import json
-import csv
 import hashlib
 import random
 import logging

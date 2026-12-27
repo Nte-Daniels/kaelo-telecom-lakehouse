@@ -82,8 +82,9 @@ exports treat the data as if it were running that many days late. With 315, the 
 2. `databricks.yml` for dev, linked to the existing pipelines; checks that run inside Databricks (done: a failed Silver
    check stops Gold)
 3. The BRMS drop folder and `KAELO_DAYS_BEHIND` (done)
-4. `kaelo_readiness` and the alerts, each tested by a failure (done: late figures, a failed check, and three held files)
-5. Tests on every push
+4. `kaelo_readiness` and the alerts, each tested by a failure (done: late figures, a failed check, three held files, and
+   a day whose only billing file was held, which showed as pending and not as lost revenue)
+5. Tests on every push: `tests.yml`, which needs no passwords. The one test that logs in to Databricks is in `tests/databricks`
 6. Production: create, load 44 days, compare every table with dev
 7. The nightly schedule, watched for three nights before it is called done
 

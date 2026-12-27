@@ -2,7 +2,7 @@
 Runs the real landing audit statement from silver_pipeline.py on made-up
 deliveries. Needs the Databricks CLI logged in. Reads no tables and writes none.
 
-  python -m unittest discover -s tests -p "test_landing_audit.py"
+  python -m unittest discover -s tests/databricks
 """
 import ast
 import json
@@ -10,7 +10,7 @@ import os
 import subprocess
 import unittest
 
-PIPELINE = os.path.join(os.path.dirname(__file__), "..", "src", "silver", "silver_pipeline.py")
+PIPELINE = os.path.join(os.path.dirname(__file__), "..", "..", "src", "silver", "silver_pipeline.py")
 
 
 def audit_sql():

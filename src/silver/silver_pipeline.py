@@ -25,7 +25,7 @@ SILVER_WITH_TIMES = {**SILVER, "delta.feature.timestampNtz": "supported"}
 #   HELD        do not use it; hold_reason says why
 # A CRM snapshot over 10% smaller than the last good one is held, because every
 # missing dealer would be closed. A person can approve it if the drop is real.
-# tests/test_landing_audit.py runs this statement on made-up deliveries.
+# tests/databricks/test_landing_audit.py runs this statement on made-up deliveries.
 LANDING_AUDIT_SQL = """
 WITH landed AS (
     SELECT source, period_date, period_hour, file_name, record_count AS expected_count, exported_at
