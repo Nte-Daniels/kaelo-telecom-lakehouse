@@ -44,6 +44,11 @@ resources:
       name: gold
       catalog_name: ${var.catalog}
       lifecycle: {prevent_destroy: true}
+    # The functions behind the masks and the row filter (src/governance/access.py). Without them, masked tables can't be read.
+    governance_schema:
+      name: governance
+      catalog_name: ${var.catalog}
+      lifecycle: {prevent_destroy: true}
 
   volumes:
     # Where the exports land files. Bronze reads them from here.

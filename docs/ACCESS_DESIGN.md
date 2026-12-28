@@ -1,6 +1,6 @@
 # Access rules: who sees what
 
-**Status: approved 28 December 2026. Step 1 done; it changed how masks are applied.** Covers governance (7.2, 9) and the stakeholders (8) in the brief.
+**Status: approved 28 December 2026. Steps 1 and 2 done, in dev only.** Covers governance (7.2, 9) and the stakeholders (8) in the brief.
 
 ## Why
 Today one person has every right and nobody else has any, so there are no rules to rely on. GitHub also holds a token with all of
@@ -41,6 +41,9 @@ column that looks personal has no tag, so a new one can't slip in unnoticed.
 **In code:** roles, permissions, masks, the row filter and tags all live in one list, `src/governance/access.py`, applied by the
 deploy button. It also removes anything that isn't on the list. The pipeline code doesn't change (see "What step 1 found").
 A new table starts with no permissions, so nobody outside engineering can read it before its rules are applied.
+
+**Permissions go table by table, never to a whole schema.** Behind every pipeline table Databricks keeps an internal copy in the same
+schema (`__materialization_...`), and a mask doesn't cover that copy.
 
 ## Identities for GitHub
 Two service identities replace the full-rights token, so a leak of one does limited damage:
@@ -89,6 +92,15 @@ hand, and the code could say one thing while the table did another. `access.py` 
 
 A role is a workspace group, which the masks and the filter check, and `access.py` gives the table permissions to each member of it.
 If the pipelines ever run as another identity, it must be let through the masks first, or their joins would quietly find nothing.
+
+## What step 2 did
+`src/governance/access.py` holds the rules and applies them. The functions behind them live in their own schema, `governance`.
+- **Masks go by column name:** every Silver and Gold table with a number hash or a dealer name is covered, including tables added later.
+  Today that is 11 columns, plus the customer ID in `gold.dormant_sims`: 11 tables in all. `leakage_daily` has the row filter.
+- **Nothing changed for the pipelines:** all 23 tables (1,624,535 rows) came out identical after a full rebuild with the rules on.
+  Silver took 177 seconds instead of 189, Gold 67 both times.
+- **It notices changes made by hand:** a removed filter, a wrong mask, an extra mask and a weakened function were each reported and repaired.
+- **Not proven yet:** that each role sees only its share of the real tables. That needs the test identities of step 3.
 
 ## Limits
 - **Groups only half work.** This workspace has only workspace-level groups, and Unity Catalog gives permissions only to account-level
