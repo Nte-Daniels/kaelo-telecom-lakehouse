@@ -1,6 +1,6 @@
 # Access rules: who sees what
 
-**Status: approved 28 December 2026. Steps 1 to 3 done, in dev only.** Covers governance (7.2, 9) and the stakeholders (8) in the brief.
+**Status: approved 28 December 2026. Steps 1 to 4 done: the rules are live in dev and production.** Covers governance (7.2, 9) and the stakeholders (8) in the brief.
 
 ## Why
 Today one person has every right and nobody else has any, so there are no rules to rely on. GitHub also holds a token with all of
@@ -118,6 +118,13 @@ If the pipelines ever run as another identity, it must be let through the masks 
 removing a mask or the filter, giving itself more, making a table or function, and listing the landed files.
 - **The check can fail:** before the permissions existed, 10 of its 20 checks failed. With the filter weakened and a schema opened on
   purpose, 3 failed, and `access.py` listed exactly those changes.
+
+## What step 4 did
+- The deploy button now applies the rules to production and then checks them as each role. It takes under a minute more.
+- The first press applied all 134 rules, and all 20 role checks passed. All 23 tables (1,765,641 rows) were identical before and after.
+- The production job then ran once with the rules on. All its checks passed, and the tables were still identical.
+- Rules are only checked when the button is pressed, so a change made by hand in between goes unnoticed until then. Only an
+  administrator could make one.
 
 ## Limits
 - **Groups only half work.** This workspace has only workspace-level groups, and Unity Catalog gives permissions only to account-level
