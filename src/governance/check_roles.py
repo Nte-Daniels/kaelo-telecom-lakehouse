@@ -51,6 +51,11 @@ ATTACKS = {
     "make a function": "CREATE FUNCTION {c}.governance.role_check() RETURNS INT RETURN 1",
     "list the landed files": "LIST '/Volumes/{c}/bronze/raw_landing'",
 }
+# GitHub's nightly identity, only in production. It lands the files, so it may list them.
+NIGHTLY = "kaelo_nightly"
+MAY_READ_IN_PROD = {NIGHTLY: {"gold.leakage_daily", "silver.landing_audit"}}
+SEES[NIGHTLY] = SEES["kaelo_finance"]
+SEES_REAL[NIGHTLY] = []
 REFUSED = re.compile(r"INSUFFICIENT_PERMISSIONS|PERMISSION_DENIED|does not have|not authorized|not the owner|UNAUTHORIZED", re.I)
 
 
@@ -60,8 +65,11 @@ def refused(answer):
 
 def judge(role, answers, objects, truth):
     """[(check, problems)]. A check with no problems passed."""
+    may_read = (MAY_READ | MAY_READ_IN_PROD)[role]
+    attacks = {a: s for a, s in ATTACKS.items() if not (role == NIGHTLY and a == "list the landed files")}
+
     def may(table):
-        return table in MAY_READ[role] or (f"{table.split('.')[0]}.*" in MAY_READ[role] and objects[table] in ("MATERIALIZED_VIEW", "STREAMING_TABLE"))
+        return table in may_read or (f"{table.split('.')[0]}.*" in may_read and objects[table] in ("MATERIALIZED_VIEW", "STREAMING_TABLE"))
 
     opened = {t: answers[f"open {t}"] for t in objects}
     allowed = [t for t in objects if may(t)]
@@ -76,7 +84,7 @@ def judge(role, answers, objects, truth):
          [f"got {sorted(seen)}"] if seen != {row for row in truth if row[0] in SEES[role]} else []),
         (f"sees real values in {len(SEES_REAL[role])} of the {len(values)} protected columns",
          [f"{t}.{c}" for t, c in real ^ set(SEES_REAL[role])]),
-        (f"is refused {len(ATTACKS)} attempts to get round the rules", [f"{a}: {answers[a]}" for a in ATTACKS if not refused(answers[a])]),
+        (f"is refused {len(attacks)} attempts to get round the rules", [f"{a}: {answers[a]}" for a in attacks if not refused(answers[a])]),
     ]
 
 
@@ -115,15 +123,16 @@ def main():
         upload("probe_role.py", f.read())
 
     def check(role):
-        me = identities[role.replace("kaelo_", "kaelo-test-")]
+        me = identities["kaelo-nightly" if role == NIGHTLY else role.replace("kaelo_", "kaelo-test-")]
         questions = {f"open {t}": f"SELECT * FROM {c}.{t} LIMIT 1" for t in objects} | {"leakage": LEAKAGE.format(c=c)}
         questions |= {f"real {t}.{column}": REAL.format(c=c, table=t, column=column) for t, column in HASHES + NAMES + CUSTOMERS}
         questions |= {name: attack.format(c=c, me=me) for name, attack in ATTACKS.items()}
         return judge(role, run_as(role, me, questions), objects, truth)
 
     try:
-        with ThreadPoolExecutor(4) as pool:
-            results = dict(zip(MAY_READ, pool.map(check, MAY_READ)))
+        roles = MAY_READ | (MAY_READ_IN_PROD if c.endswith("_prod") else {})
+        with ThreadPoolExecutor(5) as pool:
+            results = dict(zip(roles, pool.map(check, roles)))
     finally:
         cli("api", "post", "/api/2.0/workspace/delete", "--json", json.dumps({"path": FOLDER, "recursive": True}))
     failed = 0

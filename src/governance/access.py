@@ -24,6 +24,11 @@ from check_silver import cli, setting  # noqa: E402
 
 ROLES = ("kaelo_finance", "kaelo_fraud", "kaelo_distribution", "kaelo_audit")
 FINANCE, FRAUD, DISTRIBUTION, AUDIT = ROLES
+# GitHub's nightly run. It lands files, starts the daily job (databricks.yml lets it), and asks whether yesterday is complete.
+# It can read the files it lands, but no table with customers in it. Only in production: it has no business in dev.
+NIGHTLY = "kaelo_nightly"
+NIGHTLY_NEEDS = [("TABLE", "gold.leakage_daily", "SELECT"), ("TABLE", "silver.landing_audit", "SELECT")] + [
+    ("VOLUME", f"bronze.{volume}", f"{action} VOLUME") for volume in ("raw_landing", "brms_dropoff") for action in ("READ", "WRITE")]
 
 # table: (questions it helps answer, who owns the data, roles that may read it). Audit reads all of them.
 ALL = "Q1 Q2 Q3"
@@ -71,7 +76,7 @@ FUNCTIONS = {
     "mask_number": ("value STRING", "STRING", hide_unless(ENGINEERING)),
     "mask_dealer_name": ("value STRING", "STRING", hide_unless(ENGINEERING, member(AUDIT))),
     "mask_subscriber": ("value STRING", "STRING", hide_unless(ENGINEERING, member(AUDIT))),
-    "see_question": ("question STRING", "BOOLEAN", f"""{ENGINEERING} OR {member(FINANCE)} OR {member(AUDIT)}
+    "see_question": ("question STRING", "BOOLEAN", f"""{ENGINEERING} OR {member(FINANCE)} OR {member(AUDIT)} OR {member(NIGHTLY)}
         OR ({member(FRAUD)} AND question = 'SIM_BOX') OR ({member(DISTRIBUTION)} AND question = 'DEALER_COMMISSION')"""),
 }
 # In every Silver and Gold table that has the column, so a new table is covered too.
@@ -98,13 +103,16 @@ def mistakes(found):
                if LOOKS_PERSONAL.search(c) and c not in PERSONAL])
 
 
-def wanted_grants(found):
+def wanted_grants(catalog, found):
     """(kind, object, privilege, person or service identity)"""
+    needs = [(role, "TABLE", table, "SELECT") for table, (_, _, readers) in TABLES.items() for role in {*readers, AUDIT}]
+    if catalog.endswith("_prod"):
+        needs += [(NIGHTLY, *need) for need in NIGHTLY_NEEDS]
     grants = set(DEFAULT_GRANTS)
-    for table, (_, _, readers) in TABLES.items():
-        for role in {*readers, AUDIT} if table in found["tables"] else ():
+    for role, kind, name, privilege in needs:
+        if kind != "TABLE" or name in found["tables"]:
             for who in found["members"][role]:
-                grants |= {("CATALOG", "", "USE CATALOG", who), ("SCHEMA", table.split(".")[0], "USE SCHEMA", who), ("TABLE", table, "SELECT", who)}
+                grants |= {("CATALOG", "", "USE CATALOG", who), ("SCHEMA", name.split(".")[0], "USE SCHEMA", who), (kind, name, privilege, who)}
     return grants
 
 
@@ -145,7 +153,7 @@ def changes(catalog, found):
         if new := {tag: value for tag, value in want.items() if have.get(tag) != value}:
             by_table.setdefault(table, []).append(f"{where}SET TAGS ({', '.join(f'{t!r} = {v!r}' for t, v in new.items())})")
 
-    want, have = wanted_grants(found), found["grants"]
+    want, have = wanted_grants(catalog, found), found["grants"]
     # Protection before permission: a table is masked before anyone new may open it.
     return [
         [[s] for s in functions],
@@ -170,11 +178,11 @@ def sql(warehouse, statement):
 def read_members():
     """Who is in each role. Permissions go to each of them, because Free Edition refuses them for a workspace group."""
     groups = {g["displayName"]: g for g in cli("groups", "list", "--attributes", "displayName,members", "-o", "json")}
-    if missing := [role for role in ROLES if role not in groups]:
+    if missing := [role for role in (*ROLES, NIGHTLY) if role not in groups]:
         raise SystemExit(f"No such group: {', '.join(missing)}. Run scripts/create_roles.py first")
     identities = {i["id"]: i["applicationId"] for i in cli("service-principals", "list", "-o", "json")}
     identities |= {u["id"]: u["userName"] for u in cli("users", "list", "--attributes", "id,userName", "-o", "json")}
-    members = {role: [identities.get(m["value"]) for m in groups[role].get("members", [])] for role in ROLES}
+    members = {role: [identities.get(m["value"]) for m in groups[role].get("members", [])] for role in (*ROLES, NIGHTLY)}
     if nested := [role for role, who in members.items() if None in who]:
         raise SystemExit(f"{', '.join(nested)}: a group inside a role isn't supported. Add its people directly")
     return members

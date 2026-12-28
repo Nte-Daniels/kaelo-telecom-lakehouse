@@ -204,6 +204,10 @@ targets:
       schedule_status: UNPAUSED
     resources:
       jobs:
+        kaelo_daily:
+          permissions:   # GitHub's nightly identity may start it and see how it went, not change it
+            - group_name: kaelo_nightly
+              level: CAN_MANAGE_RUN
         # Only here: starting a run on GitHub always means production.
         kaelo_start_nightly:
           name: kaelo_start_nightly

@@ -22,7 +22,7 @@ def matching():
         "masks": {("silver.subscribers", "msisdn_hash"): "mask_number", ("silver.dealers_scd2", "dealer_name"): "mask_dealer_name",
                   ("gold.dormant_sims", "subscriber_id"): "mask_subscriber"},
         "filters": {"gold.leakage_daily": ("see_question", "question")},
-        "members": {role: [] for role in access.ROLES} | {access.AUDIT: [AUDITOR], access.FRAUD: [FRAUD_LEAD]},
+        "members": {role: [] for role in (*access.ROLES, access.NIGHTLY)} | {access.AUDIT: [AUDITOR], access.FRAUD: [FRAUD_LEAD]},
         "tags": {("silver.subscribers", "msisdn_hash"): {"personal_data": "pseudonym"},
                  ("silver.dealers_scd2", "dealer_name"): {"personal_data": "business"},
                  ("gold.dormant_sims", "subscriber_id"): {"personal_data": "pseudonym"}},
@@ -87,6 +87,17 @@ class AccessTest(unittest.TestCase):
             f"REVOKE {p} FROM `{FRAUD_LEAD}`" for p in ("USE CATALOG ON CATALOG kaelo_dev", "USE SCHEMA ON SCHEMA kaelo_dev.gold", "SELECT ON TABLE kaelo_dev.gold.leakage_daily")})
         self.assertEqual({s for s in needed if s.startswith("GRANT")}, {
             f"GRANT {p} TO `newcomer`" for p in ("USE CATALOG ON CATALOG kaelo_dev", "USE SCHEMA ON SCHEMA kaelo_dev.gold", "SELECT ON TABLE kaelo_dev.gold.leakage_daily")})
+
+    def test_the_nightly_identity_gets_its_rights_in_production_only(self):
+        found = matching()
+        found["members"][access.NIGHTLY] = ["nightly-id"]
+        self.assertEqual(self.needed(found), [])
+        tables = {"gold.leakage_daily", "silver.landing_audit"}
+        found["tables"]["silver.landing_audit"] = "MATERIALIZED_VIEW"
+        grants = {g[:3] for g in access.wanted_grants("kaelo_prod", found) if g[3] == "nightly-id"}
+        self.assertEqual({name for kind, name, _ in grants if kind == "TABLE"}, tables)
+        self.assertEqual({(name, p) for kind, name, p in grants if kind == "VOLUME"}, {
+            (f"bronze.{v}", f"{a} VOLUME") for v in ("raw_landing", "brms_dropoff") for a in ("READ", "WRITE")})
 
     def test_protection_comes_before_permission(self):
         found = matching()
