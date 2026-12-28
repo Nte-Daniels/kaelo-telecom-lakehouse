@@ -1,6 +1,6 @@
 # Access rules: who sees what
 
-**Status: approved 28 December 2026. Steps 1 and 2 done, in dev only.** Covers governance (7.2, 9) and the stakeholders (8) in the brief.
+**Status: approved 28 December 2026. Steps 1 to 3 done, in dev only.** Covers governance (7.2, 9) and the stakeholders (8) in the brief.
 
 ## Why
 Today one person has every right and nobody else has any, so there are no rules to rely on. GitHub also holds a token with all of
@@ -35,15 +35,16 @@ Anything not listed is refused.
 
 Both rules refuse by default: someone in no role gets no rows and only masked values.
 
-**Tags** on tables and columns: `question` (Q1–Q3), `owner`, and `personal_data` (`pseudonym`, `business` or `none`). A check fails if a
-column that looks personal has no tag, so a new one can't slip in unnoticed.
+**Tags** on tables and columns: `question` (Q1–Q3), `owner`, and `personal_data` (`pseudonym`, `business`, `staff` or `none`). `access.py`
+stops if a table isn't listed or a column that looks personal has no tag, so a new one can't slip in unnoticed.
 
 **In code:** roles, permissions, masks, the row filter and tags all live in one list, `src/governance/access.py`, applied by the
 deploy button. It also removes anything that isn't on the list. The pipeline code doesn't change (see "What step 1 found").
 A new table starts with no permissions, so nobody outside engineering can read it before its rules are applied.
 
-**Permissions go table by table, never to a whole schema.** Behind every pipeline table Databricks keeps an internal copy in the same
-schema (`__materialization_...`), and a mask doesn't cover that copy.
+**Permissions go table by table, never to a whole schema.** That would also open every other table in it, and each one added later.
+Databricks also keeps an internal, unmasked copy behind every pipeline table (`__materialization_...`). Tested: it refuses that copy
+even to someone with the whole schema.
 
 ## Identities for GitHub
 Two service identities replace the full-rights token, so a leak of one does limited damage:
@@ -100,7 +101,23 @@ If the pipelines ever run as another identity, it must be let through the masks 
 - **Nothing changed for the pipelines:** all 23 tables (1,624,535 rows) came out identical after a full rebuild with the rules on.
   Silver took 177 seconds instead of 189, Gold 67 both times.
 - **It notices changes made by hand:** a removed filter, a wrong mask, an extra mask and a weakened function were each reported and repaired.
-- **Not proven yet:** that each role sees only its share of the real tables. That needs the test identities of step 3.
+
+## What step 3 did
+- `scripts/create_roles.py` makes the four groups and one test identity in each. Nobody can sign in as one: they have no password or key.
+- `access.py` now also gives the permissions and sets the tags: 43 permissions, and tags on all 23 tables.
+- `src/governance/check_roles.py` asks the same questions as each test identity, on the real tables, in about 40 seconds:
+
+| Role | Opens | Refused | Leakage rows | Protected columns it sees |
+|---|---|---|---|---|
+| finance | 5 tables | 62 | all three questions | none |
+| fraud | 3 | 64 | SIM box only | customer ID of SIM box candidates |
+| distribution | 3 | 64 | dealers only | none |
+| audit | 23 | 44 | all three | dealer names and customer IDs, no number hashes |
+
+"Refused" counts Bronze, the internal copies and the pipeline logs. Each role was also refused six attempts to get round the rules:
+removing a mask or the filter, giving itself more, making a table or function, and listing the landed files.
+- **The check can fail:** before the permissions existed, 10 of its 20 checks failed. With the filter weakened and a schema opened on
+  purpose, 3 failed, and `access.py` listed exactly those changes.
 
 ## Limits
 - **Groups only half work.** This workspace has only workspace-level groups, and Unity Catalog gives permissions only to account-level
