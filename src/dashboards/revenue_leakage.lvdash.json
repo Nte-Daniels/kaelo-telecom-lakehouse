@@ -417,7 +417,7 @@
               "frame": {
                 "title": "Unbilled over 30 days, rolling",
                 "showTitle": true,
-                "description": "Starts once there are 30 days of data",
+                "description": "The scale doesn't start at zero, so small changes look big",
                 "showDescription": true
               }
             }
