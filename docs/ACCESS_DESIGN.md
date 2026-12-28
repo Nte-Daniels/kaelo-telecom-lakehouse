@@ -1,7 +1,7 @@
 # Access rules: who sees what
 
-**Status: approved 28 December 2026. Steps 1 to 4 done: the rules are live in dev and production. Step 5: nightly
-identity ready, deploy identity dropped for now (see "What step 5 found").** Covers governance (7.2, 9) and the stakeholders (8) in the brief.
+**Status: approved 28 December 2026. Steps 1 to 4 done: the rules are live in dev and production. Step 5: the nightly
+run uses its own identity, deploy identity dropped for now (see "What step 5 found").** Covers governance (7.2, 9) and the stakeholders (8) in the brief.
 
 ## Why
 Today one person has every right and nobody else has any, so there are no rules to rely on. GitHub also holds a token with all of
@@ -64,7 +64,7 @@ So each identity gets a secret, which GitHub stores. It is swapped for a one-hou
 - **Nothing changes for the pipelines:** every table is compared before and after. The danger is a pipeline reading its own masked
   values: joins on the hash would then quietly fail.
 - **Refresh time** is compared too. Step 1 found no extra rebuilding, but on small tables.
-- The nightly run and the deploy button each run once with the new identities. Only then is the old token deleted.
+- The nightly run runs once with its new identity. The old token stays, because the deploy button still needs it (Constraint 8).
 
 ## Build order
 Dev first, production through the deploy button.
@@ -130,6 +130,8 @@ removing a mask or the filter, giving itself more, making a table or function, a
 ## What step 5 found
 **`kaelo-nightly` works.** Tested as that identity, in production:
 - It could do all the run needs: read and write landing files, find the daily job, see that yesterday is complete.
+- Then the whole night of 19 February was run again with it, on 28 December 2026. Every step passed, and all 23 Silver and Gold tables
+  were identical before and after.
 - It was refused the rest: changing the job, starting any other job or a pipeline, dev, secrets, and every other table.
 - It can read the files it lands, hashes included. Permissions on a volume can't be split by folder, and the run already holds the
   source passwords and the hash key, so this gives nothing away.

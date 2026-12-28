@@ -89,11 +89,16 @@ company would leave it at 0.
 - Neon grows by about 5MB a day, so there is room until about the middle of February 2027. The simulator stops with an error at 450MB, before the limit.
 
 ## Secrets (entered by Daniel, never in chat or the repo)
-- GitHub: the Neon login, the Salesforce key, `MSISDN_HASH_KEY`, and a Databricks access token. `scripts/set_github_secrets.py`
+- GitHub: the Neon login, the Salesforce key, `MSISDN_HASH_KEY`, and two ways into Databricks. `scripts/set_github_secrets.py`
   sets them all without showing any. The nightly run gives the source passwords only to the step that collects data.
+- The two ways into Databricks: the nightly run signs in as `kaelo-nightly`, which can land files and start `kaelo_daily` and little
+  else (`ACCESS_DESIGN.md`). Only the deploy button uses the token with full rights.
 - Databricks: `kaelo/github_actions_token`, which can only use Actions in this repo. It can't read or change code, but it could also
   press the deploy button, which deploys only what is on `master`.
-- Both tokens expire, so their dates go on the calendar. An expired one shows up as an alert the same night.
+- The deploy token expires on 27 March 2027 and the nightly key a day later. The GitHub token was meant to get the same date,
+  so all three go on the calendar together. If the nightly key or the GitHub token
+  has expired, an alert says so the same night. An expired deploy token only stops the deploy button.
+  `set_github_secrets.py` renews the two Databricks ones; with `--nightly`, only the nightly key.
 - **On and off:** the schedule does nothing until the repository variable `NIGHTLY_ENABLED` is `true`.
 
 ## Build order
@@ -112,8 +117,7 @@ company would leave it at 0.
 ## Limits
 - Free Edition has no uptime guarantee, one active pipeline per type, and a daily compute quota shared with the other projects
   in this workspace. If the quota runs out, compute stops for the rest of the day, and with it the 05:00 check.
-- The Databricks token carries all of Daniel's rights in the workspace. A service principal with rights only on `kaelo_prod` is
-  safer, and belongs with the access rules that come next.
+- The deploy button's token carries all of Daniel's rights in the workspace, and production's jobs run with them (Constraint 8).
 
 ## Decisions (all taken as recommended)
 1. **Exports run in GitHub Actions**, so the phone number key stays out of Databricks. Recommended.
