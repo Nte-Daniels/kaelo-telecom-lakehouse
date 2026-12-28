@@ -39,7 +39,9 @@ jobs:
       KAELO_CATALOG: kaelo_prod
       KAELO_DAYS_BEHIND: ${{ inputs.days_behind || '311' }}   # the same as days_behind in databricks.yml
       DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST }}
-      DATABRICKS_TOKEN: ${{ secrets.DATABRICKS_TOKEN }}
+      # The limited identity kaelo-nightly, never the deploy token: this run installs outside packages.
+      DATABRICKS_CLIENT_ID: ${{ secrets.DATABRICKS_NIGHTLY_ID }}
+      DATABRICKS_CLIENT_SECRET: ${{ secrets.DATABRICKS_NIGHTLY_KEY }}
       PYTHONUNBUFFERED: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -93,4 +95,4 @@ jobs:
       # and this run still ends as failed, which sends the email.
       - name: Bronze, Silver, checks, Gold, checks
         if: ${{ !cancelled() && (steps.collect.outcome == 'success' || steps.collect.outcome == 'failure') }}
-        run: databricks bundle run kaelo_daily -t prod
+        run: python src/orchestration/run_job.py kaelo_daily_prod
