@@ -48,6 +48,21 @@ class DashboardsTest(unittest.TestCase):
                     self.assertEqual(shown, fields, item["widget"]["name"])
             self.assertEqual(used, set(queries), f"{name}: a query nobody sees")
 
+    def test_every_number_says_whether_to_shorten_it(self):
+        # Without "abbreviation" Databricks drops the whole format, the naira sign included
+        for name in READERS:
+            for kind, rest in re.findall(r'"type": "(number-(?:plain|currency))"((?:[^{}]|{[^{}]*})*)}', json.dumps(load(name))):
+                self.assertIn('"abbreviation": ', rest, f"{name}: {kind}")
+
+    def test_the_missing_file_warning_fits_beside_the_date(self):
+        # About 5 characters fit per column of the 12, and the longest text is "15 Feb 2026 (incomplete)"
+        for name in READERS:
+            dashboard = load(name)
+            sql = next("".join(d["queryLines"]) for d in dashboard["datasets"] if d["name"] == "freshness")
+            self.assertIn("'d MMM yyyy'), if(is_complete, '', ' (incomplete)')", sql)
+            box = next(i for i in dashboard["pages"][0]["layout"] if i["widget"]["name"].startswith("freshness"))
+            self.assertGreaterEqual(box["position"]["width"], 5, name)
+
     def test_no_dashboard_lends_its_readers_an_administrators_rights(self):
         self.assertEqual(BUNDLE.count("embed_credentials: false"), len(READERS))
         self.assertNotIn("embed_credentials: true", BUNDLE)

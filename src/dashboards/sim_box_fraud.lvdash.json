@@ -4,7 +4,7 @@
       "name": "freshness",
       "displayName": "Data up to",
       "queryLines": [
-        "SELECT concat(date_format(loss_date, 'd MMMM yyyy'), if(is_complete, '', ' (incomplete: a file is missing)')) AS data_to\n",
+        "SELECT concat(date_format(loss_date, 'd MMM yyyy'), if(is_complete, '', ' (incomplete)')) AS data_to\n",
         "FROM leakage_daily WHERE question = 'SIM_BOX' ORDER BY loss_date DESC LIMIT 1\n"
       ]
     },
@@ -69,7 +69,7 @@
           "position": {
             "x": 0,
             "y": 0,
-            "width": 9,
+            "width": 7,
             "height": 2
           }
         },
@@ -102,14 +102,16 @@
               },
               "frame": {
                 "title": "Data up to",
-                "showTitle": true
+                "showTitle": true,
+                "showDescription": true,
+                "description": "\"Incomplete\" means a source file is missing for that day"
               }
             }
           },
           "position": {
-            "x": 9,
+            "x": 7,
             "y": 0,
-            "width": 3,
+            "width": 5,
             "height": 2
           }
         },
@@ -143,7 +145,8 @@
                     "decimalPlaces": {
                       "type": "max",
                       "places": 2
-                    }
+                    },
+                    "abbreviation": "none"
                   }
                 }
               },
@@ -191,7 +194,8 @@
                     "decimalPlaces": {
                       "type": "exact",
                       "places": 0
-                    }
+                    },
+                    "abbreviation": "none"
                   }
                 }
               },
@@ -239,7 +243,8 @@
                     "decimalPlaces": {
                       "type": "exact",
                       "places": 0
-                    }
+                    },
+                    "abbreviation": "none"
                   }
                 }
               },
@@ -286,7 +291,8 @@
                     "decimalPlaces": {
                       "type": "max",
                       "places": 2
-                    }
+                    },
+                    "abbreviation": "none"
                   }
                 }
               },
@@ -333,7 +339,8 @@
                     "decimalPlaces": {
                       "type": "max",
                       "places": 2
-                    }
+                    },
+                    "abbreviation": "none"
                   }
                 }
               },
@@ -399,7 +406,8 @@
                     "decimalPlaces": {
                       "type": "max",
                       "places": 2
-                    }
+                    },
+                    "abbreviation": "none"
                   }
                 }
               },
@@ -547,7 +555,8 @@
                     "decimalPlaces": {
                       "type": "max",
                       "places": 2
-                    }
+                    },
+                    "abbreviation": "none"
                   }
                 },
                 "color": {
@@ -624,7 +633,8 @@
                     "decimalPlaces": {
                       "type": "max",
                       "places": 2
-                    }
+                    },
+                    "abbreviation": "none"
                   }
                 },
                 "y": {
@@ -755,7 +765,8 @@
                       "decimalPlaces": {
                         "type": "max",
                         "places": 2
-                      }
+                      },
+                      "abbreviation": "none"
                     }
                   },
                   {
@@ -788,7 +799,8 @@
                       "decimalPlaces": {
                         "type": "max",
                         "places": 2
-                      }
+                      },
+                      "abbreviation": "none"
                     }
                   },
                   {
@@ -800,7 +812,8 @@
                       "decimalPlaces": {
                         "type": "exact",
                         "places": 0
-                      }
+                      },
+                      "abbreviation": "none"
                     }
                   }
                 ]
