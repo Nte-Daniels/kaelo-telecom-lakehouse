@@ -1,6 +1,6 @@
 # Daily run, alerts and deployment
 
-Status: approved on 26 December 2026. Steps 1 to 4 are done in dev.
+Status: approved on 26 December 2026 and built. The first night started by Databricks is still to be seen.
 
 The brief asks for a run between 02:00 and 06:00 Lagos time, an immediate alert on failure, and Databricks Asset Bundles with
 GitHub Actions. Today every step is started by hand from a laptop.
@@ -9,7 +9,8 @@ GitHub Actions. Today every step is started by hand from a laptop.
 
 | Lagos time | Where | What |
 |---|---|---|
-| 02:20 | GitHub Actions | make the day's data (this project only), run the four exports, start the Databricks job |
+| 02:20 | Databricks job `kaelo_start_nightly` | tell GitHub to start the night, and check that it began |
+| right after | GitHub Actions | make the day's data (this project only), run the four exports, start the Databricks job |
 | after that | Databricks job `kaelo_daily` | Bronze, Silver, Silver checks, Gold, Gold checks |
 | 05:00 | Databricks job `kaelo_readiness` | is yesterday in Gold, and is any file held? |
 | 06:00 | | figures due |
@@ -17,9 +18,11 @@ GitHub Actions. Today every step is started by hand from a laptop.
 By hand, the exports and three layers take about 5 minutes, so there is time to fix a problem and run again before 06:00.
 
 - **02:20, not 02:00:** GitHub delays or drops jobs that start on the hour, and another job in this workspace runs at 02:00.
-- **Several start times:** GitHub never started the first scheduled night, 28 December 2026. The 05:00 check caught it. There are now
-  three more chances before 05:00 and two in the day, and each stops at once if yesterday is already complete in Gold. This
-  also repeats a night that failed. A missed CRM snapshot can't be fetched later, which is why the daytime ones exist.
+- **Databricks starts the night, not GitHub's timer.** On the first scheduled night, 28 December 2026, nothing had started by 05:00, and
+  the check caught it. GitHub's run came at 09:07, at least 4 hours 47 minutes late. Databricks' timer was exact, so it now
+  tells GitHub to begin. It holds a GitHub token for that, limited to Actions in this one repo.
+- **GitHub's timer is the backup,** at several times. Each start stops at once if yesterday is already complete in Gold, and repeats a
+  night that failed. A missed CRM snapshot can't be fetched later, which is why there are daytime ones too.
 - **If Silver's checks fail, Gold isn't updated.** Yesterday's figures stay, which is safer than wrong ones.
 - **A held or missing file doesn't stop the run.** Silver leaves it out and Gold marks the day incomplete, so it raises an alert
   instead. The Silver checks ask whether Silver is right about the files it accepted; the 05:00 check asks whether all arrived.
@@ -42,7 +45,8 @@ The exports would use about 4 minutes a night, against roughly 2,000 free minute
 |---|---|---|
 | an export fails | GitHub Actions | email from GitHub |
 | a layer or a check fails | `kaelo_daily` | email from Databricks |
-| GitHub never started, or anything else left Gold out of date | `kaelo_readiness` | email from Databricks |
+| GitHub doesn't start when told to | `kaelo_start_nightly` | email from Databricks |
+| anything else left Gold out of date | `kaelo_readiness` | email from Databricks |
 | a file is held | `kaelo_readiness` | email from Databricks |
 
 Each one is tested by breaking something on purpose. Databricks emails go to whoever deploys the bundle, so no address is written
@@ -85,7 +89,9 @@ company would leave it at 0.
 ## Secrets (entered by Daniel, never in chat or the repo)
 - GitHub: the Neon login, the Salesforce key, `MSISDN_HASH_KEY`, and a Databricks access token. `scripts/set_github_secrets.py`
   sets them all without showing any. The nightly run gives the source passwords only to the step that collects data.
-- Databricks: none. The token lasts 90 days, so its date goes on the calendar; an expired token shows up as a missed run at 05:00.
+- Databricks: `kaelo/github_actions_token`, which can only use Actions in this repo. It can't read or change code, but it could also
+  press the deploy button, which deploys only what is on `master`.
+- Both tokens expire, so their dates go on the calendar. An expired one shows up as an alert the same night.
 - **On and off:** the schedule does nothing until the repository variable `NIGHTLY_ENABLED` is `true`.
 
 ## Build order

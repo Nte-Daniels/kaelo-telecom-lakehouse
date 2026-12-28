@@ -1,15 +1,15 @@
 # The nightly run: collect yesterday from the sources, then start kaelo_daily in production.
 # The exports run here and not in Databricks, so the phone number key never sits next to the hashes.
 #
-# The schedule does nothing until the repository variable NIGHTLY_ENABLED is true. That is the on/off switch.
+# The Databricks job kaelo_start_nightly starts it at 02:20 Lagos time. GitHub's own schedule is only the backup.
+# Neither does anything unless the repository variable NIGHTLY_ENABLED is true. That is the on/off switch.
 name: Nightly run
 
 on:
   schedule:
-    # GitHub may start a scheduled run late, or never: it never started the first one. So there are several chances, and each
-    # stops within a minute if the night is already done. Times are UTC; Lagos is UTC+1 all year.
-    - cron: "20 1 * * *"      # 02:20 in Lagos, the normal start. Not on the hour, when GitHub is busiest.
-    - cron: "50 1 * * *"      # 02:50
+    # Backup only: GitHub's first scheduled run came at least 4 hours 47 minutes late. Each one stops within a minute if the
+    # night is already done. Times are UTC; Lagos is UTC+1 all year.
+    - cron: "50 1 * * *"      # 02:50 in Lagos. Never on the hour, when GitHub is busiest.
     - cron: "30 2 * * *"      # 03:30
     - cron: "20 3 * * *"      # 04:20, the last that can finish before the 05:00 check
     - cron: "40 8,11 * * *"   # 09:40 and 12:40: too late for 06:00, but the CRM only shows today, so a lost day is lost for good
@@ -18,6 +18,10 @@ on:
       days_behind:
         description: Only to replay a different day. Leave empty for the normal night.
         required: false
+      only_if_needed:
+        description: Stop if yesterday is already complete. Databricks sets this when it starts the night.
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -28,7 +32,7 @@ concurrency:
 
 jobs:
   nightly:
-    if: github.ref == 'refs/heads/master' && (github.event_name == 'workflow_dispatch' || vars.NIGHTLY_ENABLED == 'true')
+    if: github.ref == 'refs/heads/master' && ((github.event_name == 'workflow_dispatch' && !inputs.only_if_needed) || vars.NIGHTLY_ENABLED == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
@@ -50,7 +54,7 @@ jobs:
       # An error here counts as "no": running a night twice changes nothing, missing one does.
       - name: Is the night already done?
         id: night
-        if: github.event_name == 'schedule'
+        if: github.event_name == 'schedule' || inputs.only_if_needed
         run: if python src/gold/check_readiness.py --yesterday; then echo "done=true" >> "$GITHUB_OUTPUT"; fi
 
       - run: pip install -r requirements.txt

@@ -14,6 +14,7 @@ sync:
     - src/bronze
     - src/silver
     - src/gold
+    - src/orchestration
 
 variables:
   catalog:
@@ -195,4 +196,27 @@ targets:
     variables:
       catalog: kaelo_prod
       name_suffix: _prod
-      schedule_status: UNPAUSED   # the 05:00 check; the nightly run itself is switched on in GitHub
+      schedule_status: UNPAUSED
+    resources:
+      jobs:
+        # Only here: starting a run on GitHub always means production.
+        kaelo_start_nightly:
+          name: kaelo_start_nightly
+          max_concurrent_runs: 1
+          timeout_seconds: 3600
+          schedule:
+            quartz_cron_expression: "0 20 2 * * ?"
+            timezone_id: Africa/Lagos
+            pause_status: ${var.schedule_status}
+          email_notifications:
+            on_failure: ["${workspace.current_user.userName}"]
+          environments:
+            - environment_key: starter
+              spec:
+                environment_version: "4"
+          tasks:
+            - task_key: start
+              environment_key: starter
+              disable_auto_optimization: true   # the script does its own retries
+              spark_python_task:
+                python_file: src/orchestration/start_nightly.py
