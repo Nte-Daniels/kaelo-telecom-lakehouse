@@ -17,6 +17,9 @@ GitHub Actions. Today every step is started by hand from a laptop.
 By hand, the exports and three layers take about 5 minutes, so there is time to fix a problem and run again before 06:00.
 
 - **02:20, not 02:00:** GitHub delays or drops jobs that start on the hour, and another job in this workspace runs at 02:00.
+- **Several start times:** GitHub never started the first scheduled night, 28 December 2026. The 05:00 check caught it. There are now
+  three more chances before 05:00 and two in the day, and each stops at once if yesterday is already complete in Gold. This
+  also repeats a night that failed. A missed CRM snapshot can't be fetched later, which is why the daytime ones exist.
 - **If Silver's checks fail, Gold isn't updated.** Yesterday's figures stay, which is safer than wrong ones.
 - **A held or missing file doesn't stop the run.** Silver leaves it out and Gold marks the day incomplete, so it raises an alert
   instead. The Silver checks ask whether Silver is right about the files it accepted; the 05:00 check asks whether all arrived.

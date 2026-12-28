@@ -1,7 +1,8 @@
 """
 Are yesterday's figures ready, and is any file waiting for a person?
 
-  python src/gold/check_readiness.py
+  python src/gold/check_readiness.py               everything
+  python src/gold/check_readiness.py --yesterday   only: is yesterday finished? (nightly.yml asks this before it runs again)
 
 Runs by itself at 05:00 Lagos time, an hour before the figures are due. It doesn't
 depend on the nightly run, so it also notices a night when nothing started at all.
@@ -45,5 +46,12 @@ CHECKS = [
          WHERE h.status = 'HELD'""", ["0", ""]),
 ]
 
+# Leaves out older problems, which running the night again wouldn't solve.
+FINISHED = [
+    (f"yesterday ({YESTERDAY}) is in Gold and complete, for all three questions",
+     f"SELECT count_if(is_complete) FROM {G}.leakage_daily WHERE loss_date = DATE'{YESTERDAY}'", ["3"]),
+    CHECKS[1],
+]
+
 if __name__ == "__main__":
-    run_checks(CHECKS)
+    run_checks(FINISHED if "--yesterday" in sys.argv else CHECKS)
