@@ -53,3 +53,6 @@ jobs:
 
       - name: Each role sees its own share and nothing else
         run: python src/governance/check_roles.py --catalog kaelo_prod
+
+      - name: Dashboards show the right figures to the right people
+        run: python src/dashboards/check_dashboards.py --catalog kaelo_prod

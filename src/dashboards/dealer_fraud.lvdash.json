@@ -1,0 +1,918 @@
+{
+  "datasets": [
+    {
+      "name": "freshness",
+      "displayName": "Data up to",
+      "queryLines": [
+        "SELECT concat(date_format(loss_date, 'd MMMM yyyy'), if(is_complete, '', ' (incomplete: a file is missing)')) AS data_to\n",
+        "FROM leakage_daily WHERE question = 'DEALER_COMMISSION' ORDER BY loss_date DESC LIMIT 1\n"
+      ]
+    },
+    {
+      "name": "headline",
+      "displayName": "Headline figures",
+      "queryLines": [
+        "SELECT count_if(is_flagged) AS flagged_dealers, sum(dormant_commission_ngn) AS exposure_ngn,\n",
+        "  sum(if(is_flagged, dormant_commission_ngn, 0)) AS flagged_exposure_ngn, sum(dormant_sim_count) / sum(judged_sim_count) AS dormant_share\n",
+        "FROM dealer_risk\n"
+      ]
+    },
+    {
+      "name": "flagged",
+      "displayName": "Flagged dealers",
+      "queryLines": [
+        "SELECT dealer_id, dealer_state_code, dealer_lga, dealer_type, commission_tier, dealer_status, judged_sim_count, dormant_sim_count, dormant_share, dormant_commission_ngn,\n",
+        "  if(is_small_sample, 'Fewer than 5 SIMs judged', '') AS caution\n",
+        "FROM dealer_risk WHERE is_flagged ORDER BY dormant_commission_ngn DESC\n"
+      ]
+    },
+    {
+      "name": "by_state",
+      "displayName": "Dealer risk by state",
+      "queryLines": [
+        "SELECT dealer_state_code, if(is_flagged, 'Flagged dealers', 'Other dealers') AS dealers, sum(dormant_commission_ngn) AS exposure_ngn\n",
+        "FROM dealer_risk GROUP BY 1, 2 HAVING sum(dormant_commission_ngn) > 0\n"
+      ]
+    },
+    {
+      "name": "region",
+      "displayName": "Region table",
+      "queryLines": [
+        "SELECT dealer_state_code, count(*) AS dealers, count_if(is_flagged) AS flagged_dealers, sum(judged_sim_count) AS judged_sims, sum(dormant_sim_count) AS dormant_sims,\n",
+        "  sum(dormant_sim_count) / nullif(sum(judged_sim_count), 0) AS dormant_share, sum(dormant_commission_ngn) AS exposure_ngn\n",
+        "FROM dealer_risk GROUP BY 1 ORDER BY exposure_ngn DESC, dealers DESC\n"
+      ]
+    },
+    {
+      "name": "daily",
+      "displayName": "Commission by the day it became known",
+      "queryLines": [
+        "SELECT loss_date, amount_ngn FROM leakage_daily WHERE question = 'DEALER_COMMISSION'\n"
+      ]
+    },
+    {
+      "name": "evidence",
+      "displayName": "Dormant SIMs",
+      "queryLines": [
+        "SELECT activation_id, dealer_id, activation_date, judged_date, state_code, lga, commission_ngn, dealer_tier_at_activation, incoming_in_window, top_ups_in_window\n",
+        "FROM dormant_sims ORDER BY judged_date DESC, dealer_id\n"
+      ]
+    }
+  ],
+  "pages": [
+    {
+      "name": "dealer_fraud",
+      "displayName": "Dealer Fraud",
+      "pageType": "PAGE_TYPE_CANVAS",
+      "layoutVersion": "GRID_V1",
+      "layout": [
+        {
+          "widget": {
+            "name": "intro",
+            "multilineTextboxSpec": {
+              "lines": [
+                "## Dealer Fraud\n",
+                "Commission paid on SIMs that were never used in the 30 days after activation. A dealer is flagged when more than 30% of their judged SIMs are dormant."
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 9,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "freshness_23",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "freshness",
+                  "fields": [
+                    {
+                      "name": "data_to",
+                      "expression": "`data_to`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "data_to",
+                  "displayName": "Data up to"
+                }
+              },
+              "frame": {
+                "title": "Data up to",
+                "showTitle": true
+              }
+            }
+          },
+          "position": {
+            "x": 9,
+            "y": 0,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "headline_24",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "headline",
+                  "fields": [
+                    {
+                      "name": "flagged_dealers",
+                      "expression": "`flagged_dealers`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "flagged_dealers",
+                  "displayName": "Flagged dealers",
+                  "format": {
+                    "type": "number-plain",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 2
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "title": "Flagged dealers",
+                "showTitle": true
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 2,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "headline_25",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "headline",
+                  "fields": [
+                    {
+                      "name": "exposure_ngn",
+                      "expression": "`exposure_ngn`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "exposure_ngn",
+                  "displayName": "Commission on dormant SIMs",
+                  "format": {
+                    "type": "number-currency",
+                    "currencyCode": "NGN",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 0
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "title": "Commission on dormant SIMs",
+                "showTitle": true
+              }
+            }
+          },
+          "position": {
+            "x": 3,
+            "y": 2,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "headline_26",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "headline",
+                  "fields": [
+                    {
+                      "name": "flagged_exposure_ngn",
+                      "expression": "`flagged_exposure_ngn`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "flagged_exposure_ngn",
+                  "displayName": "Of that, at flagged dealers",
+                  "format": {
+                    "type": "number-currency",
+                    "currencyCode": "NGN",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 0
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "title": "Of that, at flagged dealers",
+                "showTitle": true
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 2,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "headline_27",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "headline",
+                  "fields": [
+                    {
+                      "name": "dormant_share",
+                      "expression": "`dormant_share`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "dormant_share",
+                  "displayName": "Judged SIMs that are dormant",
+                  "format": {
+                    "type": "number-percent",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 1
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "title": "Judged SIMs that are dormant",
+                "showTitle": true
+              }
+            }
+          },
+          "position": {
+            "x": 9,
+            "y": 2,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "flagged_28",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "flagged",
+                  "fields": [
+                    {
+                      "name": "dealer_id",
+                      "expression": "`dealer_id`"
+                    },
+                    {
+                      "name": "dealer_state_code",
+                      "expression": "`dealer_state_code`"
+                    },
+                    {
+                      "name": "dealer_lga",
+                      "expression": "`dealer_lga`"
+                    },
+                    {
+                      "name": "dealer_type",
+                      "expression": "`dealer_type`"
+                    },
+                    {
+                      "name": "commission_tier",
+                      "expression": "`commission_tier`"
+                    },
+                    {
+                      "name": "dealer_status",
+                      "expression": "`dealer_status`"
+                    },
+                    {
+                      "name": "judged_sim_count",
+                      "expression": "`judged_sim_count`"
+                    },
+                    {
+                      "name": "dormant_sim_count",
+                      "expression": "`dormant_sim_count`"
+                    },
+                    {
+                      "name": "dormant_share",
+                      "expression": "`dormant_share`"
+                    },
+                    {
+                      "name": "dormant_commission_ngn",
+                      "expression": "`dormant_commission_ngn`"
+                    },
+                    {
+                      "name": "caution",
+                      "expression": "`caution`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "table",
+              "encodings": {
+                "columns": [
+                  {
+                    "fieldName": "dealer_id",
+                    "displayName": "Dealer"
+                  },
+                  {
+                    "fieldName": "dealer_state_code",
+                    "displayName": "State"
+                  },
+                  {
+                    "fieldName": "dealer_lga",
+                    "displayName": "LGA"
+                  },
+                  {
+                    "fieldName": "dealer_type",
+                    "displayName": "Type"
+                  },
+                  {
+                    "fieldName": "commission_tier",
+                    "displayName": "Tier"
+                  },
+                  {
+                    "fieldName": "dealer_status",
+                    "displayName": "Status"
+                  },
+                  {
+                    "fieldName": "judged_sim_count",
+                    "displayName": "Judged SIMs",
+                    "format": {
+                      "type": "number-plain",
+                      "decimalPlaces": {
+                        "type": "max",
+                        "places": 2
+                      }
+                    }
+                  },
+                  {
+                    "fieldName": "dormant_sim_count",
+                    "displayName": "Dormant",
+                    "format": {
+                      "type": "number-plain",
+                      "decimalPlaces": {
+                        "type": "max",
+                        "places": 2
+                      }
+                    }
+                  },
+                  {
+                    "fieldName": "dormant_share",
+                    "displayName": "Dormant share",
+                    "format": {
+                      "type": "number-percent",
+                      "decimalPlaces": {
+                        "type": "exact",
+                        "places": 1
+                      }
+                    }
+                  },
+                  {
+                    "fieldName": "dormant_commission_ngn",
+                    "displayName": "Commission",
+                    "format": {
+                      "type": "number-currency",
+                      "currencyCode": "NGN",
+                      "decimalPlaces": {
+                        "type": "exact",
+                        "places": 0
+                      }
+                    }
+                  },
+                  {
+                    "fieldName": "caution",
+                    "displayName": "Caution"
+                  }
+                ]
+              },
+              "frame": {
+                "title": "Flagged dealers",
+                "showTitle": true
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 4,
+            "width": 12,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "by_state_29",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "by_state",
+                  "fields": [
+                    {
+                      "name": "dealer_state_code",
+                      "expression": "`dealer_state_code`"
+                    },
+                    {
+                      "name": "exposure_ngn",
+                      "expression": "`exposure_ngn`"
+                    },
+                    {
+                      "name": "dealers",
+                      "expression": "`dealers`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "exposure_ngn",
+                  "displayName": "",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "axis": {
+                    "title": ""
+                  },
+                  "format": {
+                    "type": "number-currency",
+                    "currencyCode": "NGN",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 2
+                    },
+                    "abbreviation": "compact"
+                  }
+                },
+                "y": {
+                  "fieldName": "dealer_state_code",
+                  "scale": {
+                    "type": "categorical",
+                    "sort": {
+                      "by": "x-reversed"
+                    }
+                  },
+                  "axis": {
+                    "hideTitle": true
+                  }
+                },
+                "color": {
+                  "fieldName": "dealers",
+                  "scale": {
+                    "type": "categorical",
+                    "mappings": [
+                      {
+                        "value": "Flagged dealers",
+                        "color": "#f47230"
+                      },
+                      {
+                        "value": "Other dealers",
+                        "color": "#257de0"
+                      }
+                    ]
+                  },
+                  "legend": {
+                    "position": "top",
+                    "hideTitle": true
+                  }
+                }
+              },
+              "mark": {
+                "layout": "stack"
+              },
+              "frame": {
+                "title": "Commission on dormant SIMs by dealer's state",
+                "showTitle": true
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 10,
+            "width": 5,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "region_30",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "region",
+                  "fields": [
+                    {
+                      "name": "dealer_state_code",
+                      "expression": "`dealer_state_code`"
+                    },
+                    {
+                      "name": "dealers",
+                      "expression": "`dealers`"
+                    },
+                    {
+                      "name": "flagged_dealers",
+                      "expression": "`flagged_dealers`"
+                    },
+                    {
+                      "name": "judged_sims",
+                      "expression": "`judged_sims`"
+                    },
+                    {
+                      "name": "dormant_sims",
+                      "expression": "`dormant_sims`"
+                    },
+                    {
+                      "name": "dormant_share",
+                      "expression": "`dormant_share`"
+                    },
+                    {
+                      "name": "exposure_ngn",
+                      "expression": "`exposure_ngn`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "table",
+              "encodings": {
+                "columns": [
+                  {
+                    "fieldName": "dealer_state_code",
+                    "displayName": "State"
+                  },
+                  {
+                    "fieldName": "dealers",
+                    "displayName": "Dealers",
+                    "format": {
+                      "type": "number-plain",
+                      "decimalPlaces": {
+                        "type": "max",
+                        "places": 2
+                      }
+                    }
+                  },
+                  {
+                    "fieldName": "flagged_dealers",
+                    "displayName": "Flagged",
+                    "format": {
+                      "type": "number-plain",
+                      "decimalPlaces": {
+                        "type": "max",
+                        "places": 2
+                      }
+                    }
+                  },
+                  {
+                    "fieldName": "judged_sims",
+                    "displayName": "Judged SIMs",
+                    "format": {
+                      "type": "number-plain",
+                      "decimalPlaces": {
+                        "type": "max",
+                        "places": 2
+                      }
+                    }
+                  },
+                  {
+                    "fieldName": "dormant_sims",
+                    "displayName": "Dormant",
+                    "format": {
+                      "type": "number-plain",
+                      "decimalPlaces": {
+                        "type": "max",
+                        "places": 2
+                      }
+                    }
+                  },
+                  {
+                    "fieldName": "dormant_share",
+                    "displayName": "Dormant share",
+                    "format": {
+                      "type": "number-percent",
+                      "decimalPlaces": {
+                        "type": "exact",
+                        "places": 1
+                      }
+                    }
+                  },
+                  {
+                    "fieldName": "exposure_ngn",
+                    "displayName": "Commission",
+                    "format": {
+                      "type": "number-currency",
+                      "currencyCode": "NGN",
+                      "decimalPlaces": {
+                        "type": "exact",
+                        "places": 0
+                      }
+                    }
+                  }
+                ]
+              },
+              "frame": {
+                "title": "Dealer risk by state",
+                "showTitle": true
+              }
+            }
+          },
+          "position": {
+            "x": 5,
+            "y": 10,
+            "width": 7,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "daily_31",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "daily",
+                  "fields": [
+                    {
+                      "name": "loss_date",
+                      "expression": "`loss_date`"
+                    },
+                    {
+                      "name": "amount_ngn",
+                      "expression": "`amount_ngn`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "loss_date",
+                  "scale": {
+                    "type": "temporal"
+                  },
+                  "axis": {
+                    "hideTitle": true
+                  }
+                },
+                "y": {
+                  "fieldName": "amount_ngn",
+                  "displayName": "",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "axis": {
+                    "title": ""
+                  },
+                  "format": {
+                    "type": "number-currency",
+                    "currencyCode": "NGN",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 2
+                    },
+                    "abbreviation": "compact"
+                  }
+                }
+              },
+              "mark": {
+                "colors": [
+                  "#257de0"
+                ]
+              },
+              "frame": {
+                "title": "Commission by the day it was known to be wasted",
+                "showTitle": true,
+                "description": "A SIM is judged 30 days after activation, so the first month is empty",
+                "showDescription": true
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 16,
+            "width": 12,
+            "height": 4
+          }
+        },
+        {
+          "widget": {
+            "name": "evidence_32",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "evidence",
+                  "fields": [
+                    {
+                      "name": "activation_id",
+                      "expression": "`activation_id`"
+                    },
+                    {
+                      "name": "dealer_id",
+                      "expression": "`dealer_id`"
+                    },
+                    {
+                      "name": "activation_date",
+                      "expression": "`activation_date`"
+                    },
+                    {
+                      "name": "judged_date",
+                      "expression": "`judged_date`"
+                    },
+                    {
+                      "name": "state_code",
+                      "expression": "`state_code`"
+                    },
+                    {
+                      "name": "lga",
+                      "expression": "`lga`"
+                    },
+                    {
+                      "name": "commission_ngn",
+                      "expression": "`commission_ngn`"
+                    },
+                    {
+                      "name": "dealer_tier_at_activation",
+                      "expression": "`dealer_tier_at_activation`"
+                    },
+                    {
+                      "name": "incoming_in_window",
+                      "expression": "`incoming_in_window`"
+                    },
+                    {
+                      "name": "top_ups_in_window",
+                      "expression": "`top_ups_in_window`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "table",
+              "encodings": {
+                "columns": [
+                  {
+                    "fieldName": "activation_id",
+                    "displayName": "Activation"
+                  },
+                  {
+                    "fieldName": "dealer_id",
+                    "displayName": "Dealer"
+                  },
+                  {
+                    "fieldName": "activation_date",
+                    "displayName": "Activated"
+                  },
+                  {
+                    "fieldName": "judged_date",
+                    "displayName": "Judged"
+                  },
+                  {
+                    "fieldName": "state_code",
+                    "displayName": "State"
+                  },
+                  {
+                    "fieldName": "lga",
+                    "displayName": "LGA"
+                  },
+                  {
+                    "fieldName": "commission_ngn",
+                    "displayName": "Commission",
+                    "format": {
+                      "type": "number-currency",
+                      "currencyCode": "NGN",
+                      "decimalPlaces": {
+                        "type": "exact",
+                        "places": 0
+                      }
+                    }
+                  },
+                  {
+                    "fieldName": "dealer_tier_at_activation",
+                    "displayName": "Tier then"
+                  },
+                  {
+                    "fieldName": "incoming_in_window",
+                    "displayName": "Incoming calls",
+                    "format": {
+                      "type": "number-plain",
+                      "decimalPlaces": {
+                        "type": "max",
+                        "places": 2
+                      }
+                    }
+                  },
+                  {
+                    "fieldName": "top_ups_in_window",
+                    "displayName": "Top-ups",
+                    "format": {
+                      "type": "number-plain",
+                      "decimalPlaces": {
+                        "type": "max",
+                        "places": 2
+                      }
+                    }
+                  }
+                ]
+              },
+              "frame": {
+                "title": "Dormant SIMs behind these figures",
+                "showTitle": true
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 20,
+            "width": 12,
+            "height": 6
+          }
+        }
+      ]
+    }
+  ],
+  "uiSettings": {
+    "theme": {
+      "widgetHeaderAlignment": "ALIGNMENT_UNSPECIFIED"
+    },
+    "applyModeEnabled": false
+  }
+}

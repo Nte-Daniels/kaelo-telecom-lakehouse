@@ -1,0 +1,832 @@
+{
+  "datasets": [
+    {
+      "name": "freshness",
+      "displayName": "Data up to",
+      "queryLines": [
+        "SELECT concat(date_format(loss_date, 'd MMMM yyyy'), if(is_complete, '', ' (incomplete: a file is missing)')) AS data_to\n",
+        "FROM leakage_daily WHERE question = 'SIM_BOX' ORDER BY loss_date DESC LIMIT 1\n"
+      ]
+    },
+    {
+      "name": "headline",
+      "displayName": "Headline figures",
+      "queryLines": [
+        "SELECT max_by(active_candidate_count, event_date) AS active_now, max_by(loss_ngn, event_date) AS loss_latest_day,\n",
+        "  sum(loss_ngn) AS loss_30_days, max_by(new_candidate_count, event_date) AS new_now, max_by(new_candidates_7d_average, event_date) AS new_7d_average\n",
+        "FROM sim_box_daily WHERE event_date >= (SELECT max(loss_date) FROM leakage_daily) - INTERVAL 29 DAYS\n"
+      ]
+    },
+    {
+      "name": "daily",
+      "displayName": "Candidates and loss per day",
+      "queryLines": [
+        "SELECT event_date, active_candidate_count, loss_ngn FROM sim_box_daily\n"
+      ]
+    },
+    {
+      "name": "new",
+      "displayName": "New candidates against the 7-day average",
+      "queryLines": [
+        "SELECT event_date, 'New that day' AS measure, CAST(new_candidate_count AS DOUBLE) AS sims FROM sim_box_daily WHERE event_date >= (SELECT max(loss_date) FROM leakage_daily) - INTERVAL 29 DAYS\n",
+        "UNION ALL SELECT event_date, 'Average of the 7 days before', CAST(new_candidates_7d_average AS DOUBLE) FROM sim_box_daily WHERE event_date >= (SELECT max(loss_date) FROM leakage_daily) - INTERVAL 29 DAYS\n"
+      ]
+    },
+    {
+      "name": "by_state",
+      "displayName": "Flagged SIMs by state",
+      "queryLines": [
+        "SELECT state_code, count(DISTINCT subscriber_id) AS flagged_sims, sum(loss_ngn) AS loss_ngn\n",
+        "FROM sim_box_candidates WHERE event_date >= (SELECT max(loss_date) FROM leakage_daily) - INTERVAL 29 DAYS GROUP BY 1\n"
+      ]
+    },
+    {
+      "name": "candidates",
+      "displayName": "Candidates on the latest day",
+      "queryLines": [
+        "SELECT subscriber_id, first_flagged_date, state_code, lga, segment, activating_dealer_id, call_count, incoming_share, clustered_share, active_hours, loss_ngn\n",
+        "FROM sim_box_candidates WHERE event_date = (SELECT max(event_date) FROM sim_box_daily) ORDER BY loss_ngn DESC\n"
+      ]
+    }
+  ],
+  "pages": [
+    {
+      "name": "sim_box_fraud",
+      "displayName": "SIM Box Fraud",
+      "pageType": "PAGE_TYPE_CANVAS",
+      "layoutVersion": "GRID_V1",
+      "layout": [
+        {
+          "widget": {
+            "name": "intro",
+            "multilineTextboxSpec": {
+              "lines": [
+                "## SIM Box Fraud\n",
+                "SIMs that show all four signs of passing international calls off as local ones. Loss is minutes × (₦50 − ₦8)."
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 9,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "freshness_12",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "freshness",
+                  "fields": [
+                    {
+                      "name": "data_to",
+                      "expression": "`data_to`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "data_to",
+                  "displayName": "Data up to"
+                }
+              },
+              "frame": {
+                "title": "Data up to",
+                "showTitle": true
+              }
+            }
+          },
+          "position": {
+            "x": 9,
+            "y": 0,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "headline_13",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "headline",
+                  "fields": [
+                    {
+                      "name": "active_now",
+                      "expression": "`active_now`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "active_now",
+                  "displayName": "Active on the latest day",
+                  "format": {
+                    "type": "number-plain",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 2
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "title": "Active on the latest day",
+                "showTitle": true
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 2,
+            "width": 2,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "headline_14",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "headline",
+                  "fields": [
+                    {
+                      "name": "loss_latest_day",
+                      "expression": "`loss_latest_day`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "loss_latest_day",
+                  "displayName": "Loss on the latest day",
+                  "format": {
+                    "type": "number-currency",
+                    "currencyCode": "NGN",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 0
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "title": "Loss on the latest day",
+                "showTitle": true
+              }
+            }
+          },
+          "position": {
+            "x": 2,
+            "y": 2,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "headline_15",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "headline",
+                  "fields": [
+                    {
+                      "name": "loss_30_days",
+                      "expression": "`loss_30_days`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "loss_30_days",
+                  "displayName": "Loss in the last 30 days",
+                  "format": {
+                    "type": "number-currency",
+                    "currencyCode": "NGN",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 0
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "title": "Loss in the last 30 days",
+                "showTitle": true
+              }
+            }
+          },
+          "position": {
+            "x": 5,
+            "y": 2,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "headline_16",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "headline",
+                  "fields": [
+                    {
+                      "name": "new_now",
+                      "expression": "`new_now`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "new_now",
+                  "displayName": "New that day",
+                  "format": {
+                    "type": "number-plain",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 2
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "title": "New that day",
+                "showTitle": true
+              }
+            }
+          },
+          "position": {
+            "x": 8,
+            "y": 2,
+            "width": 2,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "headline_17",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "headline",
+                  "fields": [
+                    {
+                      "name": "new_7d_average",
+                      "expression": "`new_7d_average`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "new_7d_average",
+                  "displayName": "Average, 7 days before",
+                  "format": {
+                    "type": "number-plain",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 2
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "title": "Average, 7 days before",
+                "showTitle": true
+              }
+            }
+          },
+          "position": {
+            "x": 10,
+            "y": 2,
+            "width": 2,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "daily_18",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "daily",
+                  "fields": [
+                    {
+                      "name": "event_date",
+                      "expression": "`event_date`"
+                    },
+                    {
+                      "name": "active_candidate_count",
+                      "expression": "`active_candidate_count`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "event_date",
+                  "scale": {
+                    "type": "temporal"
+                  },
+                  "axis": {
+                    "hideTitle": true
+                  }
+                },
+                "y": {
+                  "fieldName": "active_candidate_count",
+                  "displayName": "",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "axis": {
+                    "title": ""
+                  },
+                  "format": {
+                    "type": "number-plain",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 2
+                    }
+                  }
+                }
+              },
+              "mark": {
+                "colors": [
+                  "#257de0"
+                ]
+              },
+              "frame": {
+                "title": "Active candidates per day",
+                "showTitle": true
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 4,
+            "width": 6,
+            "height": 4
+          }
+        },
+        {
+          "widget": {
+            "name": "daily_19",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "daily",
+                  "fields": [
+                    {
+                      "name": "event_date",
+                      "expression": "`event_date`"
+                    },
+                    {
+                      "name": "loss_ngn",
+                      "expression": "`loss_ngn`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "event_date",
+                  "scale": {
+                    "type": "temporal"
+                  },
+                  "axis": {
+                    "hideTitle": true
+                  }
+                },
+                "y": {
+                  "fieldName": "loss_ngn",
+                  "displayName": "",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "axis": {
+                    "title": ""
+                  },
+                  "format": {
+                    "type": "number-currency",
+                    "currencyCode": "NGN",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 2
+                    },
+                    "abbreviation": "compact"
+                  }
+                }
+              },
+              "mark": {
+                "colors": [
+                  "#257de0"
+                ]
+              },
+              "frame": {
+                "title": "Loss per day",
+                "showTitle": true
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 4,
+            "width": 6,
+            "height": 4
+          }
+        },
+        {
+          "widget": {
+            "name": "new_20",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "new",
+                  "fields": [
+                    {
+                      "name": "event_date",
+                      "expression": "`event_date`"
+                    },
+                    {
+                      "name": "sims",
+                      "expression": "`sims`"
+                    },
+                    {
+                      "name": "measure",
+                      "expression": "`measure`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "line",
+              "encodings": {
+                "x": {
+                  "fieldName": "event_date",
+                  "scale": {
+                    "type": "temporal"
+                  },
+                  "axis": {
+                    "hideTitle": true
+                  }
+                },
+                "y": {
+                  "fieldName": "sims",
+                  "displayName": "",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "axis": {
+                    "title": ""
+                  },
+                  "format": {
+                    "type": "number-plain",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 2
+                    }
+                  }
+                },
+                "color": {
+                  "fieldName": "measure",
+                  "scale": {
+                    "type": "categorical",
+                    "mappings": [
+                      {
+                        "value": "New that day",
+                        "color": "#257de0"
+                      },
+                      {
+                        "value": "Average of the 7 days before",
+                        "color": "#f47230"
+                      }
+                    ]
+                  },
+                  "legend": {
+                    "position": "top",
+                    "hideTitle": true
+                  }
+                }
+              },
+              "frame": {
+                "title": "New candidates against the 7-day average, last 30 days",
+                "showTitle": true
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 8,
+            "width": 6,
+            "height": 4
+          }
+        },
+        {
+          "widget": {
+            "name": "by_state_21",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "by_state",
+                  "fields": [
+                    {
+                      "name": "state_code",
+                      "expression": "`state_code`"
+                    },
+                    {
+                      "name": "flagged_sims",
+                      "expression": "`flagged_sims`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "flagged_sims",
+                  "displayName": "",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "axis": {
+                    "title": ""
+                  },
+                  "format": {
+                    "type": "number-plain",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 2
+                    }
+                  }
+                },
+                "y": {
+                  "fieldName": "state_code",
+                  "scale": {
+                    "type": "categorical",
+                    "sort": {
+                      "by": "x-reversed"
+                    }
+                  },
+                  "axis": {
+                    "hideTitle": true
+                  }
+                }
+              },
+              "mark": {
+                "colors": [
+                  "#257de0"
+                ]
+              },
+              "frame": {
+                "title": "Flagged SIMs by state, last 30 days",
+                "showTitle": true,
+                "description": "The state where each SIM made most of its calls",
+                "showDescription": true
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 8,
+            "width": 6,
+            "height": 4
+          }
+        },
+        {
+          "widget": {
+            "name": "candidates_22",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "candidates",
+                  "fields": [
+                    {
+                      "name": "subscriber_id",
+                      "expression": "`subscriber_id`"
+                    },
+                    {
+                      "name": "first_flagged_date",
+                      "expression": "`first_flagged_date`"
+                    },
+                    {
+                      "name": "state_code",
+                      "expression": "`state_code`"
+                    },
+                    {
+                      "name": "lga",
+                      "expression": "`lga`"
+                    },
+                    {
+                      "name": "segment",
+                      "expression": "`segment`"
+                    },
+                    {
+                      "name": "activating_dealer_id",
+                      "expression": "`activating_dealer_id`"
+                    },
+                    {
+                      "name": "call_count",
+                      "expression": "`call_count`"
+                    },
+                    {
+                      "name": "incoming_share",
+                      "expression": "`incoming_share`"
+                    },
+                    {
+                      "name": "clustered_share",
+                      "expression": "`clustered_share`"
+                    },
+                    {
+                      "name": "active_hours",
+                      "expression": "`active_hours`"
+                    },
+                    {
+                      "name": "loss_ngn",
+                      "expression": "`loss_ngn`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "table",
+              "encodings": {
+                "columns": [
+                  {
+                    "fieldName": "subscriber_id",
+                    "displayName": "Subscriber"
+                  },
+                  {
+                    "fieldName": "first_flagged_date",
+                    "displayName": "First flagged"
+                  },
+                  {
+                    "fieldName": "state_code",
+                    "displayName": "State"
+                  },
+                  {
+                    "fieldName": "lga",
+                    "displayName": "LGA"
+                  },
+                  {
+                    "fieldName": "segment",
+                    "displayName": "Segment"
+                  },
+                  {
+                    "fieldName": "activating_dealer_id",
+                    "displayName": "Activated by"
+                  },
+                  {
+                    "fieldName": "call_count",
+                    "displayName": "Calls",
+                    "format": {
+                      "type": "number-plain",
+                      "decimalPlaces": {
+                        "type": "max",
+                        "places": 2
+                      }
+                    }
+                  },
+                  {
+                    "fieldName": "incoming_share",
+                    "displayName": "Incoming",
+                    "format": {
+                      "type": "number-percent",
+                      "decimalPlaces": {
+                        "type": "exact",
+                        "places": 1
+                      }
+                    }
+                  },
+                  {
+                    "fieldName": "clustered_share",
+                    "displayName": "Back to back",
+                    "format": {
+                      "type": "number-percent",
+                      "decimalPlaces": {
+                        "type": "exact",
+                        "places": 1
+                      }
+                    }
+                  },
+                  {
+                    "fieldName": "active_hours",
+                    "displayName": "Active hours",
+                    "format": {
+                      "type": "number-plain",
+                      "decimalPlaces": {
+                        "type": "max",
+                        "places": 2
+                      }
+                    }
+                  },
+                  {
+                    "fieldName": "loss_ngn",
+                    "displayName": "Loss",
+                    "format": {
+                      "type": "number-currency",
+                      "currencyCode": "NGN",
+                      "decimalPlaces": {
+                        "type": "exact",
+                        "places": 0
+                      }
+                    }
+                  }
+                ]
+              },
+              "frame": {
+                "title": "Candidates on the latest day",
+                "showTitle": true,
+                "description": "Flagged when a SIM has over 200 calls, under 5% incoming, calls back to back and over 20 active hours",
+                "showDescription": true
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 12,
+            "width": 12,
+            "height": 5
+          }
+        }
+      ]
+    }
+  ],
+  "uiSettings": {
+    "theme": {
+      "widgetHeaderAlignment": "ALIGNMENT_UNSPECIFIED"
+    },
+    "applyModeEnabled": false
+  }
+}

@@ -1,0 +1,913 @@
+{
+  "datasets": [
+    {
+      "name": "freshness",
+      "displayName": "Data up to",
+      "queryLines": [
+        "SELECT concat(date_format(loss_date, 'd MMMM yyyy'), if(is_complete, '', ' (incomplete: a file is missing)')) AS data_to\n",
+        "FROM leakage_daily WHERE question = 'UNBILLED_USAGE' ORDER BY loss_date DESC LIMIT 1\n"
+      ]
+    },
+    {
+      "name": "headline",
+      "displayName": "Headline figures",
+      "queryLines": [
+        "SELECT sum(if(event_date = (SELECT max(loss_date) FROM leakage_daily), unbilled_amount_ngn, 0)) AS unbilled_latest_day,\n",
+        "  sum(unbilled_amount_ngn) AS unbilled_30_days,\n",
+        "  sum(unbilled_amount_ngn) / sum(expected_amount_ngn) AS share_not_billed\n",
+        "FROM unbilled_usage WHERE event_date >= (SELECT max(loss_date) FROM leakage_daily) - INTERVAL 29 DAYS\n"
+      ]
+    },
+    {
+      "name": "causes",
+      "displayName": "Loss by cause, last 30 days",
+      "queryLines": [
+        "SELECT CASE question WHEN 'UNBILLED_USAGE' THEN 'Unbilled usage' WHEN 'SIM_BOX' THEN 'SIM box fraud' ELSE 'Dealer commission' END AS cause,\n",
+        "  sum(amount_ngn) AS loss_ngn\n",
+        "FROM leakage_daily WHERE loss_date >= (SELECT max(loss_date) FROM leakage_daily) - INTERVAL 29 DAYS GROUP BY 1\n"
+      ]
+    },
+    {
+      "name": "daily",
+      "displayName": "Unbilled per day",
+      "queryLines": [
+        "SELECT loss_date, amount_ngn, if(has_full_30_days, rolling_30d_amount_ngn, NULL) AS rolling_30d_ngn\n",
+        "FROM leakage_daily WHERE question = 'UNBILLED_USAGE'\n"
+      ]
+    },
+    {
+      "name": "by_type",
+      "displayName": "Unbilled events by type",
+      "queryLines": [
+        "SELECT event_date, CASE event_type WHEN 'VOICE_CALL' THEN 'Voice' WHEN 'DATA_SESSION' THEN 'Data' ELSE 'SMS' END AS service,\n",
+        "  sum(unbilled_event_count) AS unbilled_events\n",
+        "FROM unbilled_usage WHERE event_date >= (SELECT max(loss_date) FROM leakage_daily) - INTERVAL 29 DAYS GROUP BY 1, 2\n"
+      ]
+    },
+    {
+      "name": "by_state",
+      "displayName": "Unbilled by state",
+      "queryLines": [
+        "SELECT state_code, sum(unbilled_amount_ngn) AS unbilled_ngn\n",
+        "FROM unbilled_usage WHERE event_date >= (SELECT max(loss_date) FROM leakage_daily) - INTERVAL 29 DAYS GROUP BY 1 ORDER BY 2 DESC LIMIT 15\n"
+      ]
+    },
+    {
+      "name": "by_lga",
+      "displayName": "Unbilled by state and LGA",
+      "queryLines": [
+        "SELECT state_code, lga, sum(unbilled_event_count) AS unbilled_events, sum(unbilled_amount_ngn) AS unbilled_ngn,\n",
+        "  sum(unbilled_amount_ngn) / nullif(sum(expected_amount_ngn), 0) AS share_not_billed\n",
+        "FROM unbilled_usage WHERE event_date >= (SELECT max(loss_date) FROM leakage_daily) - INTERVAL 29 DAYS GROUP BY 1, 2 HAVING sum(unbilled_event_count) > 0 ORDER BY unbilled_ngn DESC\n"
+      ]
+    },
+    {
+      "name": "segments",
+      "displayName": "Top 20 segments",
+      "queryLines": [
+        "SELECT volume_rank, segment, tariff_plan_id, state_code, customer_count, unbilled_event_count, sim_box_event_count, unbilled_amount_ngn\n",
+        "FROM unbilled_segments WHERE volume_rank <= 20 ORDER BY volume_rank\n"
+      ]
+    }
+  ],
+  "pages": [
+    {
+      "name": "revenue_leakage",
+      "displayName": "Revenue Leakage",
+      "pageType": "PAGE_TYPE_CANVAS",
+      "layoutVersion": "GRID_V1",
+      "layout": [
+        {
+          "widget": {
+            "name": "intro",
+            "multilineTextboxSpec": {
+              "lines": [
+                "## Revenue Leakage\n",
+                "Usage that customers were never billed for, priced at the rate they were on that day."
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 9,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "freshness_1",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "freshness",
+                  "fields": [
+                    {
+                      "name": "data_to",
+                      "expression": "`data_to`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "data_to",
+                  "displayName": "Data up to"
+                }
+              },
+              "frame": {
+                "title": "Data up to",
+                "showTitle": true
+              }
+            }
+          },
+          "position": {
+            "x": 9,
+            "y": 0,
+            "width": 3,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "headline_2",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "headline",
+                  "fields": [
+                    {
+                      "name": "unbilled_latest_day",
+                      "expression": "`unbilled_latest_day`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "unbilled_latest_day",
+                  "displayName": "Unbilled on the latest day",
+                  "format": {
+                    "type": "number-currency",
+                    "currencyCode": "NGN",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 0
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "title": "Unbilled on the latest day",
+                "showTitle": true
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 2,
+            "width": 4,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "headline_3",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "headline",
+                  "fields": [
+                    {
+                      "name": "unbilled_30_days",
+                      "expression": "`unbilled_30_days`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "unbilled_30_days",
+                  "displayName": "Unbilled in the last 30 days",
+                  "format": {
+                    "type": "number-currency",
+                    "currencyCode": "NGN",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 0
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "title": "Unbilled in the last 30 days",
+                "showTitle": true
+              }
+            }
+          },
+          "position": {
+            "x": 4,
+            "y": 2,
+            "width": 4,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "headline_4",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "headline",
+                  "fields": [
+                    {
+                      "name": "share_not_billed",
+                      "expression": "`share_not_billed`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "encodings": {
+                "value": {
+                  "fieldName": "share_not_billed",
+                  "displayName": "Share of usage value not billed, 30 days",
+                  "format": {
+                    "type": "number-percent",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 1
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "title": "Share of usage value not billed, 30 days",
+                "showTitle": true
+              }
+            }
+          },
+          "position": {
+            "x": 8,
+            "y": 2,
+            "width": 4,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "daily_5",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "daily",
+                  "fields": [
+                    {
+                      "name": "loss_date",
+                      "expression": "`loss_date`"
+                    },
+                    {
+                      "name": "amount_ngn",
+                      "expression": "`amount_ngn`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "loss_date",
+                  "scale": {
+                    "type": "temporal"
+                  },
+                  "axis": {
+                    "hideTitle": true
+                  }
+                },
+                "y": {
+                  "fieldName": "amount_ngn",
+                  "displayName": "",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "axis": {
+                    "title": ""
+                  },
+                  "format": {
+                    "type": "number-currency",
+                    "currencyCode": "NGN",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 2
+                    },
+                    "abbreviation": "compact"
+                  }
+                }
+              },
+              "mark": {
+                "colors": [
+                  "#257de0"
+                ]
+              },
+              "frame": {
+                "title": "Unbilled per day",
+                "showTitle": true
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 4,
+            "width": 6,
+            "height": 4
+          }
+        },
+        {
+          "widget": {
+            "name": "daily_6",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "daily",
+                  "fields": [
+                    {
+                      "name": "loss_date",
+                      "expression": "`loss_date`"
+                    },
+                    {
+                      "name": "rolling_30d_ngn",
+                      "expression": "`rolling_30d_ngn`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "line",
+              "encodings": {
+                "x": {
+                  "fieldName": "loss_date",
+                  "scale": {
+                    "type": "temporal"
+                  },
+                  "axis": {
+                    "hideTitle": true
+                  }
+                },
+                "y": {
+                  "fieldName": "rolling_30d_ngn",
+                  "displayName": "",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "axis": {
+                    "title": ""
+                  },
+                  "format": {
+                    "type": "number-currency",
+                    "currencyCode": "NGN",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 2
+                    },
+                    "abbreviation": "compact"
+                  }
+                }
+              },
+              "mark": {
+                "colors": [
+                  "#257de0"
+                ]
+              },
+              "frame": {
+                "title": "Unbilled over 30 days, rolling",
+                "showTitle": true,
+                "description": "Starts once there are 30 days of data",
+                "showDescription": true
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 4,
+            "width": 6,
+            "height": 4
+          }
+        },
+        {
+          "widget": {
+            "name": "by_type_7",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "by_type",
+                  "fields": [
+                    {
+                      "name": "event_date",
+                      "expression": "`event_date`"
+                    },
+                    {
+                      "name": "unbilled_events",
+                      "expression": "`unbilled_events`"
+                    },
+                    {
+                      "name": "service",
+                      "expression": "`service`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "event_date",
+                  "scale": {
+                    "type": "temporal"
+                  },
+                  "axis": {
+                    "hideTitle": true
+                  }
+                },
+                "y": {
+                  "fieldName": "unbilled_events",
+                  "displayName": "",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "axis": {
+                    "title": ""
+                  },
+                  "format": {
+                    "type": "number-plain",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 2
+                    }
+                  }
+                },
+                "color": {
+                  "fieldName": "service",
+                  "scale": {
+                    "type": "categorical",
+                    "mappings": [
+                      {
+                        "value": "Voice",
+                        "color": "#257de0"
+                      },
+                      {
+                        "value": "Data",
+                        "color": "#f47230"
+                      },
+                      {
+                        "value": "SMS",
+                        "color": "#00b894"
+                      }
+                    ]
+                  },
+                  "legend": {
+                    "position": "top",
+                    "hideTitle": true
+                  }
+                }
+              },
+              "mark": {
+                "layout": "stack"
+              },
+              "frame": {
+                "title": "Unbilled events by type, last 30 days",
+                "showTitle": true
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 8,
+            "width": 6,
+            "height": 4
+          }
+        },
+        {
+          "widget": {
+            "name": "causes_8",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "causes",
+                  "fields": [
+                    {
+                      "name": "cause",
+                      "expression": "`cause`"
+                    },
+                    {
+                      "name": "loss_ngn",
+                      "expression": "`loss_ngn`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "loss_ngn",
+                  "displayName": "",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "axis": {
+                    "title": ""
+                  },
+                  "format": {
+                    "type": "number-currency",
+                    "currencyCode": "NGN",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 2
+                    },
+                    "abbreviation": "compact"
+                  }
+                },
+                "y": {
+                  "fieldName": "cause",
+                  "scale": {
+                    "type": "categorical",
+                    "sort": {
+                      "by": "x-reversed"
+                    }
+                  },
+                  "axis": {
+                    "hideTitle": true
+                  }
+                }
+              },
+              "mark": {
+                "colors": [
+                  "#257de0"
+                ]
+              },
+              "frame": {
+                "title": "All three kinds of loss, last 30 days",
+                "showTitle": true
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 8,
+            "width": 6,
+            "height": 4
+          }
+        },
+        {
+          "widget": {
+            "name": "by_state_9",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "by_state",
+                  "fields": [
+                    {
+                      "name": "state_code",
+                      "expression": "`state_code`"
+                    },
+                    {
+                      "name": "unbilled_ngn",
+                      "expression": "`unbilled_ngn`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "unbilled_ngn",
+                  "displayName": "",
+                  "scale": {
+                    "type": "quantitative"
+                  },
+                  "axis": {
+                    "title": ""
+                  },
+                  "format": {
+                    "type": "number-currency",
+                    "currencyCode": "NGN",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 2
+                    },
+                    "abbreviation": "compact"
+                  }
+                },
+                "y": {
+                  "fieldName": "state_code",
+                  "scale": {
+                    "type": "categorical",
+                    "sort": {
+                      "by": "x-reversed"
+                    }
+                  },
+                  "axis": {
+                    "hideTitle": true
+                  }
+                }
+              },
+              "mark": {
+                "colors": [
+                  "#257de0"
+                ]
+              },
+              "frame": {
+                "title": "Unbilled by state, last 30 days",
+                "showTitle": true,
+                "description": "The 15 states with the most",
+                "showDescription": true
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 12,
+            "width": 5,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "by_lga_10",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "by_lga",
+                  "fields": [
+                    {
+                      "name": "state_code",
+                      "expression": "`state_code`"
+                    },
+                    {
+                      "name": "lga",
+                      "expression": "`lga`"
+                    },
+                    {
+                      "name": "unbilled_events",
+                      "expression": "`unbilled_events`"
+                    },
+                    {
+                      "name": "unbilled_ngn",
+                      "expression": "`unbilled_ngn`"
+                    },
+                    {
+                      "name": "share_not_billed",
+                      "expression": "`share_not_billed`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "table",
+              "encodings": {
+                "columns": [
+                  {
+                    "fieldName": "state_code",
+                    "displayName": "State"
+                  },
+                  {
+                    "fieldName": "lga",
+                    "displayName": "LGA"
+                  },
+                  {
+                    "fieldName": "unbilled_events",
+                    "displayName": "Events",
+                    "format": {
+                      "type": "number-plain",
+                      "decimalPlaces": {
+                        "type": "max",
+                        "places": 2
+                      }
+                    }
+                  },
+                  {
+                    "fieldName": "unbilled_ngn",
+                    "displayName": "Unbilled",
+                    "format": {
+                      "type": "number-currency",
+                      "currencyCode": "NGN",
+                      "decimalPlaces": {
+                        "type": "exact",
+                        "places": 0
+                      }
+                    }
+                  },
+                  {
+                    "fieldName": "share_not_billed",
+                    "displayName": "Share not billed",
+                    "format": {
+                      "type": "number-percent",
+                      "decimalPlaces": {
+                        "type": "exact",
+                        "places": 1
+                      }
+                    }
+                  }
+                ]
+              },
+              "frame": {
+                "title": "Unbilled by state and LGA, last 30 days",
+                "showTitle": true
+              }
+            }
+          },
+          "position": {
+            "x": 5,
+            "y": 12,
+            "width": 7,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "segments_11",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "segments",
+                  "fields": [
+                    {
+                      "name": "volume_rank",
+                      "expression": "`volume_rank`"
+                    },
+                    {
+                      "name": "segment",
+                      "expression": "`segment`"
+                    },
+                    {
+                      "name": "tariff_plan_id",
+                      "expression": "`tariff_plan_id`"
+                    },
+                    {
+                      "name": "state_code",
+                      "expression": "`state_code`"
+                    },
+                    {
+                      "name": "customer_count",
+                      "expression": "`customer_count`"
+                    },
+                    {
+                      "name": "unbilled_event_count",
+                      "expression": "`unbilled_event_count`"
+                    },
+                    {
+                      "name": "sim_box_event_count",
+                      "expression": "`sim_box_event_count`"
+                    },
+                    {
+                      "name": "unbilled_amount_ngn",
+                      "expression": "`unbilled_amount_ngn`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "table",
+              "encodings": {
+                "columns": [
+                  {
+                    "fieldName": "volume_rank",
+                    "displayName": "Rank"
+                  },
+                  {
+                    "fieldName": "segment",
+                    "displayName": "Segment"
+                  },
+                  {
+                    "fieldName": "tariff_plan_id",
+                    "displayName": "Plan"
+                  },
+                  {
+                    "fieldName": "state_code",
+                    "displayName": "State"
+                  },
+                  {
+                    "fieldName": "customer_count",
+                    "displayName": "Customers",
+                    "format": {
+                      "type": "number-plain",
+                      "decimalPlaces": {
+                        "type": "max",
+                        "places": 2
+                      }
+                    }
+                  },
+                  {
+                    "fieldName": "unbilled_event_count",
+                    "displayName": "Unbilled events",
+                    "format": {
+                      "type": "number-plain",
+                      "decimalPlaces": {
+                        "type": "max",
+                        "places": 2
+                      }
+                    }
+                  },
+                  {
+                    "fieldName": "sim_box_event_count",
+                    "displayName": "From suspected SIM boxes",
+                    "format": {
+                      "type": "number-plain",
+                      "decimalPlaces": {
+                        "type": "max",
+                        "places": 2
+                      }
+                    }
+                  },
+                  {
+                    "fieldName": "unbilled_amount_ngn",
+                    "displayName": "Unbilled",
+                    "format": {
+                      "type": "number-currency",
+                      "currencyCode": "NGN",
+                      "decimalPlaces": {
+                        "type": "exact",
+                        "places": 0
+                      }
+                    }
+                  }
+                ]
+              },
+              "frame": {
+                "title": "Top 20 segments by unbilled events, last 30 days",
+                "showTitle": true,
+                "description": "Where most events come from suspected SIM boxes, the cause is fraud, not billing",
+                "showDescription": true
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 18,
+            "width": 12,
+            "height": 7
+          }
+        }
+      ]
+    }
+  ],
+  "uiSettings": {
+    "theme": {
+      "widgetHeaderAlignment": "ALIGNMENT_UNSPECIFIED"
+    },
+    "applyModeEnabled": false
+  }
+}

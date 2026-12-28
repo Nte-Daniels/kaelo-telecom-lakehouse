@@ -22,12 +22,19 @@ variables:
   name_suffix:
     description: Tells the production pipelines and job apart from dev by name.
     default: ""
+  dashboard_suffix:
+    description: The same for the dashboards. Production has the plain name, because business readers see it.
+    default: " (dev)"
   days_behind:
     description: 0 for a live network. This project's data is from early 2026, so its clock runs late.
     default: "311"
   schedule_status:
     description: UNPAUSED lets kaelo_readiness run every morning by itself.
     default: PAUSED
+  warehouse_id:
+    description: Runs the dashboards' queries. Everyone in the workspace may use it; what they can read is decided per table.
+    lookup:
+      warehouse: Serverless Starter Warehouse
 
 # prevent_destroy: deleting a schema, volume or pipeline would delete the data in it.
 resources:
@@ -186,6 +193,40 @@ resources:
             python_file: src/gold/check_readiness.py
             parameters: ["--catalog", "{{job.parameters.catalog}}", "--days-behind", "{{job.parameters.days_behind}}"]
 
+  # Design: docs/DASHBOARD_DESIGN.md
+  # embed_credentials must stay false: true would show every reader what an administrator sees, past the masks and the row filter.
+  dashboards:
+    revenue_leakage:
+      display_name: Kaelo Revenue Leakage${var.dashboard_suffix}
+      file_path: src/dashboards/revenue_leakage.lvdash.json
+      warehouse_id: ${var.warehouse_id}
+      dataset_catalog: ${var.catalog}
+      dataset_schema: gold
+      embed_credentials: false
+      permissions:
+        - {group_name: kaelo_finance, level: CAN_READ}
+        - {group_name: kaelo_audit, level: CAN_READ}
+    sim_box_fraud:
+      display_name: Kaelo SIM Box Fraud${var.dashboard_suffix}
+      file_path: src/dashboards/sim_box_fraud.lvdash.json
+      warehouse_id: ${var.warehouse_id}
+      dataset_catalog: ${var.catalog}
+      dataset_schema: gold
+      embed_credentials: false
+      permissions:
+        - {group_name: kaelo_fraud, level: CAN_READ}
+        - {group_name: kaelo_audit, level: CAN_READ}
+    dealer_fraud:
+      display_name: Kaelo Dealer Fraud${var.dashboard_suffix}
+      file_path: src/dashboards/dealer_fraud.lvdash.json
+      warehouse_id: ${var.warehouse_id}
+      dataset_catalog: ${var.catalog}
+      dataset_schema: gold
+      embed_credentials: false
+      permissions:
+        - {group_name: kaelo_distribution, level: CAN_READ}
+        - {group_name: kaelo_audit, level: CAN_READ}
+
 targets:
   dev:
     default: true
@@ -201,6 +242,7 @@ targets:
     variables:
       catalog: kaelo_prod
       name_suffix: _prod
+      dashboard_suffix: ""
       schedule_status: UNPAUSED
     resources:
       jobs:
