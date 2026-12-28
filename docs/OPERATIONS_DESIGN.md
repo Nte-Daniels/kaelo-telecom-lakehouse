@@ -72,6 +72,8 @@ in the repo. The schedule of `kaelo_readiness` is written but paused until step 
 - **On every push** (`tests.yml`): unit tests, generator checks, a linter and a check of `databricks.yml`. No passwords.
 - **To production** (`deploy.yml`): only by a button in GitHub, only from `master`, only after the tests pass, and never if the plan
   would delete or recreate something. The first deployment was made by hand, to create production.
+  It then applies the access rules and checks them as each role (`ACCESS_DESIGN.md`). A new table has no rules until the nightly run
+  has built it and the button is pressed again. Until then nobody but an administrator can open it.
 
 ## A day of data for every night
 The data is from early 2026, so a real nightly run would find nothing and fail. A setting, `KAELO_DAYS_BEHIND`, makes the exports

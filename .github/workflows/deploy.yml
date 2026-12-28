@@ -46,3 +46,10 @@ jobs:
 
       - name: Deploy
         run: databricks bundle deploy -t prod --fail-on-active-runs
+
+      # Also undoes any change to the rules that was made by hand since the last deploy.
+      - name: Access rules
+        run: python src/governance/access.py --catalog kaelo_prod --apply
+
+      - name: Each role sees its own share and nothing else
+        run: python src/governance/check_roles.py --catalog kaelo_prod
