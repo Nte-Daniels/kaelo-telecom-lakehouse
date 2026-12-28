@@ -43,6 +43,19 @@
 **Resolution:** Keep the short history, and plant small test cases for what a longer one would contain (E3).
 **Production difference:** The backfill would run separately from the daily load, month by month, so it can be restarted and doesn't use up the 02:00–06:00 window. The exports already accept a date range (`--backfill-start`, `--backfill-end`).
 
+## Constraint 8: Production Runs With an Administrator's Rights
+**Issue:** The production jobs and pipelines run as the one real user, who is an administrator. Whoever may change them can run code with those rights, so a separate identity for the deploy button would only look limited (tested, see `ACCESS_DESIGN.md`).
+**Category:** Architecture decision, not an infrastructure limit. Free Edition allows service identities.
+**Current state:** The deploy button uses a token with full rights. Only a person can press it, only from `master`, and that workflow installs no outside packages next to the token. The nightly run, which does, gets its own limited identity.
+**Still open:** Let a service identity own and run the production pipelines and jobs. That moves the ownership of every table, and the masks must let that identity through first, or the joins would quietly find nothing.
+**Production difference:** A company would run production as a service identity from the first day.
+
+## Constraint 9: Permissions Can't Go to Groups
+**Issue:** Free Edition has only workspace-level groups, and Unity Catalog refuses permissions for them (`PRINCIPAL_DOES_NOT_EXIST`).
+**Category:** Infrastructure-tier constraint.
+**Resolution:** The masks and the row filter check the group. `src/governance/access.py` gives the table permissions to each member of it, and takes them away from anyone who leaves the next time it runs.
+**Production difference:** Permissions go to account-level groups from the staff directory, so joining or leaving a team takes effect without running anything.
+
 ---
 
 ## Final Working Backfill Numbers (regenerated 22 December 2026, checked in each source and in Bronze)

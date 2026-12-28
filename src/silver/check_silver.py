@@ -32,6 +32,9 @@ def setting(option, variable, default):
 
 
 CATALOG = setting("--catalog", "KAELO_CATALOG", "kaelo_dev")
+# It goes straight into SQL that runs with the job owner's rights, and whoever may start the job can choose it.
+if CATALOG not in ("kaelo_dev", "kaelo_prod"):
+    raise SystemExit("--catalog must be kaelo_dev or kaelo_prod")
 IN_DATABRICKS = "DATABRICKS_RUNTIME_VERSION" in os.environ
 B, S = f"{CATALOG}.bronze", f"{CATALOG}.silver"
 

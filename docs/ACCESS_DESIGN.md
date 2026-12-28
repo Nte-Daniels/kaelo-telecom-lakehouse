@@ -1,6 +1,7 @@
 # Access rules: who sees what
 
-**Status: approved 28 December 2026. Steps 1 to 4 done: the rules are live in dev and production.** Covers governance (7.2, 9) and the stakeholders (8) in the brief.
+**Status: approved 28 December 2026. Steps 1 to 4 done: the rules are live in dev and production. Step 5: nightly
+identity ready, deploy identity dropped for now (see "What step 5 found").** Covers governance (7.2, 9) and the stakeholders (8) in the brief.
 
 ## Why
 Today one person has every right and nobody else has any, so there are no rules to rely on. GitHub also holds a token with all of
@@ -51,7 +52,7 @@ Two service identities replace the full-rights token, so a leak of one does limi
 
 | Identity | Can | Can't |
 |---|---|---|
-| `kaelo-nightly` | write landing files, start `kaelo_daily`, read what the readiness check reads | change code, read customer data, touch other projects |
+| `kaelo-nightly` | read and write landing files, start `kaelo_daily`, read what the readiness check reads | change code, read tables with customers in them, touch dev or other projects |
 | `kaelo-deploy` | update the Kaelo pipelines, jobs and access rules in production | touch dev or other projects |
 
 GitHub can sign in to Databricks without any stored password, but that needs the account console, which Free Edition doesn't have.
@@ -125,6 +126,21 @@ removing a mask or the filter, giving itself more, making a table or function, a
 - The production job then ran once with the rules on. All its checks passed, and the tables were still identical.
 - Rules are only checked when the button is pressed, so a change made by hand in between goes unnoticed until then. Only an
   administrator could make one.
+
+## What step 5 found
+**`kaelo-nightly` works.** Tested as that identity, in production:
+- It could do all the run needs: read and write landing files, find the daily job, see that yesterday is complete.
+- It was refused the rest: changing the job, starting any other job or a pipeline, dev, secrets, and every other table.
+- It can read the files it lands, hashes included. Permissions on a volume can't be split by folder, and the run already holds the
+  source passwords and the hash key, so this gives nothing away.
+- It matters most here: this run installs outside packages every night, and until now they ran next to a token with every right.
+- Whoever may start a job can also choose its `catalog` setting, which the checks put into SQL that runs as an administrator. They now
+  accept only `kaelo_dev` and `kaelo_prod`.
+
+**`kaelo-deploy` would only look limited.** Jobs and pipelines run as their owner, an administrator, and whoever may change a job
+decides what it runs. Tested on a throwaway job: an identity that could manage only that job changed its code and ran it as an
+administrator. So the deploy button keeps the full token until production runs as an identity with few rights of its own
+(Constraint 8). The nightly run no longer needs that token.
 
 ## Limits
 - **Groups only half work.** This workspace has only workspace-level groups, and Unity Catalog gives permissions only to account-level
