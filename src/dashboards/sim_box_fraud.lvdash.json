@@ -738,24 +738,17 @@
                     "displayName": "Subscriber"
                   },
                   {
-                    "fieldName": "first_flagged_date",
-                    "displayName": "First flagged"
-                  },
-                  {
-                    "fieldName": "state_code",
-                    "displayName": "State"
-                  },
-                  {
-                    "fieldName": "lga",
-                    "displayName": "LGA"
-                  },
-                  {
-                    "fieldName": "segment",
-                    "displayName": "Segment"
-                  },
-                  {
-                    "fieldName": "activating_dealer_id",
-                    "displayName": "Activated by"
+                    "fieldName": "loss_ngn",
+                    "displayName": "Loss",
+                    "format": {
+                      "type": "number-currency",
+                      "currencyCode": "NGN",
+                      "decimalPlaces": {
+                        "type": "exact",
+                        "places": 0
+                      },
+                      "abbreviation": "none"
+                    }
                   },
                   {
                     "fieldName": "call_count",
@@ -804,17 +797,24 @@
                     }
                   },
                   {
-                    "fieldName": "loss_ngn",
-                    "displayName": "Loss",
-                    "format": {
-                      "type": "number-currency",
-                      "currencyCode": "NGN",
-                      "decimalPlaces": {
-                        "type": "exact",
-                        "places": 0
-                      },
-                      "abbreviation": "none"
-                    }
+                    "fieldName": "first_flagged_date",
+                    "displayName": "First flagged"
+                  },
+                  {
+                    "fieldName": "state_code",
+                    "displayName": "State"
+                  },
+                  {
+                    "fieldName": "lga",
+                    "displayName": "LGA"
+                  },
+                  {
+                    "fieldName": "segment",
+                    "displayName": "Segment"
+                  },
+                  {
+                    "fieldName": "activating_dealer_id",
+                    "displayName": "Activated by"
                   }
                 ]
               },

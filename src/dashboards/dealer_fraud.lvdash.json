@@ -386,45 +386,14 @@
                     "displayName": "Dealer"
                   },
                   {
-                    "fieldName": "dealer_state_code",
-                    "displayName": "State"
-                  },
-                  {
-                    "fieldName": "dealer_lga",
-                    "displayName": "LGA"
-                  },
-                  {
-                    "fieldName": "dealer_type",
-                    "displayName": "Type"
-                  },
-                  {
-                    "fieldName": "commission_tier",
-                    "displayName": "Tier"
-                  },
-                  {
-                    "fieldName": "dealer_status",
-                    "displayName": "Status"
-                  },
-                  {
-                    "fieldName": "judged_sim_count",
-                    "displayName": "Judged SIMs",
+                    "fieldName": "dormant_commission_ngn",
+                    "displayName": "Commission",
                     "format": {
-                      "type": "number-plain",
+                      "type": "number-currency",
+                      "currencyCode": "NGN",
                       "decimalPlaces": {
-                        "type": "max",
-                        "places": 2
-                      },
-                      "abbreviation": "none"
-                    }
-                  },
-                  {
-                    "fieldName": "dormant_sim_count",
-                    "displayName": "Dormant",
-                    "format": {
-                      "type": "number-plain",
-                      "decimalPlaces": {
-                        "type": "max",
-                        "places": 2
+                        "type": "exact",
+                        "places": 0
                       },
                       "abbreviation": "none"
                     }
@@ -441,14 +410,25 @@
                     }
                   },
                   {
-                    "fieldName": "dormant_commission_ngn",
-                    "displayName": "Commission",
+                    "fieldName": "dormant_sim_count",
+                    "displayName": "Dormant",
                     "format": {
-                      "type": "number-currency",
-                      "currencyCode": "NGN",
+                      "type": "number-plain",
                       "decimalPlaces": {
-                        "type": "exact",
-                        "places": 0
+                        "type": "max",
+                        "places": 2
+                      },
+                      "abbreviation": "none"
+                    }
+                  },
+                  {
+                    "fieldName": "judged_sim_count",
+                    "displayName": "Judged SIMs",
+                    "format": {
+                      "type": "number-plain",
+                      "decimalPlaces": {
+                        "type": "max",
+                        "places": 2
                       },
                       "abbreviation": "none"
                     }
@@ -456,6 +436,26 @@
                   {
                     "fieldName": "caution",
                     "displayName": "Caution"
+                  },
+                  {
+                    "fieldName": "dealer_status",
+                    "displayName": "Status"
+                  },
+                  {
+                    "fieldName": "dealer_state_code",
+                    "displayName": "State"
+                  },
+                  {
+                    "fieldName": "dealer_lga",
+                    "displayName": "LGA"
+                  },
+                  {
+                    "fieldName": "dealer_type",
+                    "displayName": "Type"
+                  },
+                  {
+                    "fieldName": "commission_tier",
+                    "displayName": "Tier"
                   }
                 ]
               },
@@ -622,15 +622,27 @@
                     "displayName": "State"
                   },
                   {
-                    "fieldName": "dealers",
-                    "displayName": "Dealers",
+                    "fieldName": "exposure_ngn",
+                    "displayName": "Commission",
                     "format": {
-                      "type": "number-plain",
+                      "type": "number-currency",
+                      "currencyCode": "NGN",
                       "decimalPlaces": {
-                        "type": "max",
-                        "places": 2
+                        "type": "exact",
+                        "places": 0
                       },
                       "abbreviation": "none"
+                    }
+                  },
+                  {
+                    "fieldName": "dormant_share",
+                    "displayName": "Dormant share",
+                    "format": {
+                      "type": "number-percent",
+                      "decimalPlaces": {
+                        "type": "exact",
+                        "places": 1
+                      }
                     }
                   },
                   {
@@ -646,8 +658,8 @@
                     }
                   },
                   {
-                    "fieldName": "judged_sims",
-                    "displayName": "Judged SIMs",
+                    "fieldName": "dealers",
+                    "displayName": "Dealers",
                     "format": {
                       "type": "number-plain",
                       "decimalPlaces": {
@@ -670,25 +682,13 @@
                     }
                   },
                   {
-                    "fieldName": "dormant_share",
-                    "displayName": "Dormant share",
+                    "fieldName": "judged_sims",
+                    "displayName": "Judged SIMs",
                     "format": {
-                      "type": "number-percent",
+                      "type": "number-plain",
                       "decimalPlaces": {
-                        "type": "exact",
-                        "places": 1
-                      }
-                    }
-                  },
-                  {
-                    "fieldName": "exposure_ngn",
-                    "displayName": "Commission",
-                    "format": {
-                      "type": "number-currency",
-                      "currencyCode": "NGN",
-                      "decimalPlaces": {
-                        "type": "exact",
-                        "places": 0
+                        "type": "max",
+                        "places": 2
                       },
                       "abbreviation": "none"
                     }

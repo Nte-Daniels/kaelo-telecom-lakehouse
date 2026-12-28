@@ -63,6 +63,14 @@ class DashboardsTest(unittest.TestCase):
             box = next(i for i in dashboard["pages"][0]["layout"] if i["widget"]["name"].startswith("freshness"))
             self.assertGreaterEqual(box["position"]["width"], 5, name)
 
+    def test_the_money_column_is_seen_without_scrolling(self):
+        # A wide table hides its last columns, so the amount goes second, right after the name
+        for name, widgets in {"dealer_fraud": ("flagged", "region"), "sim_box_fraud": ("candidates",)}.items():
+            for item in load(name)["pages"][0]["layout"]:
+                if item["widget"]["name"].startswith(widgets):
+                    second = item["widget"]["spec"]["encodings"]["columns"][1]
+                    self.assertEqual(second.get("format", {}).get("type"), "number-currency", item["widget"]["name"])
+
     def test_no_dashboard_lends_its_readers_an_administrators_rights(self):
         self.assertEqual(BUNDLE.count("embed_credentials: false"), len(READERS))
         self.assertNotIn("embed_credentials: true", BUNDLE)
