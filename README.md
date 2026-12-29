@@ -1,6 +1,6 @@
 # Kaelo Telecoms: revenue assurance lakehouse
 
-[![Tests](https://github.com/Nte-Daniels/kaelo-revenue-assurance-lakehouse/actions/workflows/tests.yml/badge.svg)](https://github.com/Nte-Daniels/kaelo-revenue-assurance-lakehouse/actions/workflows/tests.yml)
+[![Tests](https://github.com/Nte-Daniels/kaelo-telecom-lakehouse/actions/workflows/tests.yml/badge.svg)](https://github.com/Nte-Daniels/kaelo-telecom-lakehouse/actions/workflows/tests.yml)
 
 A mobile network loses money when calls are never billed, when fraudsters route international calls through local SIMs, and when dealers are paid for SIMs nobody uses. The evidence sits in four systems that don't talk to each other. This platform joins them every night and tells each team what was lost, where, and which records prove it.
 
@@ -85,8 +85,8 @@ Most of the work was in the cases where a simple query gives a confident wrong a
 You need Python 3.13. This builds all four sources in memory, about 1 million rows, and checks that the planted leakage and fraud can be found. The checks take about half a minute.
 
 ```
-git clone https://github.com/Nte-Daniels/kaelo-revenue-assurance-lakehouse.git
-cd kaelo-revenue-assurance-lakehouse
+git clone https://github.com/Nte-Daniels/kaelo-telecom-lakehouse.git
+cd kaelo-telecom-lakehouse
 pip install -r requirements.txt
 python -c "import secrets; open('.env', 'x').write('MSISDN_HASH_KEY=' + secrets.token_hex(32))"
 python src/ingestion/generate_tariff_reference.py

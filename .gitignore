@@ -19,8 +19,8 @@ Thumbs.db
 # VS Code
 .vscode/
 
-# Certificates - private key must never be committed
-certs/*.key
+# Certificates and private keys must never be committed
+certs/
 
 
 # Generated synthetic data - reproducible from generate_all.py, never commit
