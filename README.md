@@ -22,6 +22,19 @@ Production figures for 1 January to 20 February 2026: 51 days, 1,000 customers a
 
 The planted answers are kept in a separate table for scoring. Detection never reads them.
 
+## What each team opens in the morning
+
+Three dashboards, one per team. The daily and 30-day figures here are part of the totals above, which cover all 51 days.
+
+**SIM box fraud, for network operations.** The sixth SIM box started on 13 February, and its first day was enough to flag it.
+
+![SIM box dashboard: six suspected SIM boxes on 20 February, losing 55,442 naira that day, with the calls, incoming share and active hours behind each one](docs/dashboards/sim_box_fraud.png)
+
+| Revenue leakage, for finance | Dealer fraud, for distribution |
+|---|---|
+| [![Revenue leakage dashboard: unbilled usage per day, by type, and compared with the other two losses](docs/dashboards/revenue_leakage.png)](docs/dashboards/revenue_leakage.png) | [![Dealer fraud dashboard: the flagged dealers, their share of dormant SIMs and the commission paid, by state](docs/dashboards/dealer_fraud.png)](docs/dashboards/dealer_fraud.png) |
+| 8.1% of the value of usage was never billed. Click to enlarge | 15 dealers, each with over half of their judged SIMs unused. Click to enlarge |
+
 ## Why the obvious query is wrong
 
 Most of the work was in the cases where a simple query gives a confident wrong answer. The first three figures come from the 41-day starting data.
