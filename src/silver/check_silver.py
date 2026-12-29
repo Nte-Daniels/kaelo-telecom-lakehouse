@@ -137,7 +137,7 @@ CHECKS = [
     ("network_events: subscriber, location, direction, time or quantity missing or wrong",
      f"""SELECT count(*) FROM {S}.network_events WHERE NOT coalesce(cdr_id IS NOT NULL AND subscriber_id IS NOT NULL
          AND lga IS NOT NULL AND source_state_code = state_code AND is_billable IS NOT NULL
-         AND event_date = to_date(event_start_ts) AND session_id_format = 'CURRENT'
+         AND event_date = to_date(event_start_ts) AND session_id_format IN ('CURRENT', 'PRE_2024')
          AND (event_type <> 'VOICE_CALL' OR duration_seconds >= 0)
          AND (event_type <> 'DATA_SESSION' OR data_volume_kb >= 0), false)""", ["0"]),
     ("network_events: the SIM box answer is not in it",

@@ -362,6 +362,7 @@ def tariff_rates():
     table_properties=SILVER_WITH_TIMES,
 )
 @dp.expect_or_drop("has_session_id", "session_id IS NOT NULL")
+@dp.expect("known_session_id_format", "session_id_format <> 'UNRECOGNISED'")
 @dp.expect("has_cdr_id", "cdr_id IS NOT NULL")  # without it, Q1 cannot look for a bill
 @dp.expect("has_subscriber", "subscriber_id IS NOT NULL")
 @dp.expect("has_location", "state_code IS NOT NULL AND lga IS NOT NULL")
@@ -376,9 +377,11 @@ def tariff_rates():
 def network_events():
     events = latest_per_key(accepted_rows("nos"), "session_id").select(
         "session_id",
-        # The brief says the format changed in 2024 but our data has only the
-        # new one. Anything else is labelled, not guessed at.
-        when(col("session_id").rlike("^SES[0-9A-F]{12}$"), "CURRENT").otherwise("UNRECOGNISED").alias("session_id_format"),
+        # The format changed with the 2024 firmware upgrade, and a cell that missed it still writes the old one.
+        # Only a label: bills are matched on cdr_id, whatever the format. Anything else isn't guessed at.
+        when(col("session_id").rlike("^SES[0-9A-F]{12}$"), "CURRENT")
+            .when(col("session_id").rlike("^NCON-[0-9]{8}-[0-9]{6}$"), "PRE_2024")
+            .otherwise("UNRECOGNISED").alias("session_id_format"),
         "cdr_id",
         "msisdn_hash",
         "destination_msisdn_hash",

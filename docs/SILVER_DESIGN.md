@@ -92,8 +92,10 @@ extract can't close dealers.
 - Deduplicate on `session_id`, so a re-sent file can't count usage twice.
 - `is_billable = call_direction = 'MO'`. This includes data sessions.
 - Location comes from the cell in `cell_towers`. Any CRM location join uses state **and** LGA.
-- `session_id_format` is `CURRENT` or `UNRECOGNISED`. The pre-2024 format isn't documented in the repo and all data is from
-  2026, so anything unfamiliar is labelled, not guessed at.
+- `session_id_format` is `CURRENT`, `PRE_2024` or `UNRECOGNISED`. The brief says the format changed with the 2024 firmware upgrade,
+  but not what it was before, so `NCON-<date>-<number>` is our assumption. Anything else is labelled, not guessed at.
+- The label changes nothing else. Bills are matched on `cdr_id`, and no code takes an ID apart, so both formats are treated alike.
+  Tested with ten events from a cell that missed the upgrade (`src/data_generation/add_old_session_ids.py`).
 - `is_sim_box` is removed and kept only in `sim_box_labels`, so detection can't use the answer by accident.
 
 ### Billing records
