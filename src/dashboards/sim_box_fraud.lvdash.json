@@ -42,10 +42,13 @@
     },
     {
       "name": "candidates",
-      "displayName": "Candidates on the latest day",
+      "displayName": "SIMs flagged in the last 30 days",
       "queryLines": [
-        "SELECT subscriber_id, first_flagged_date, state_code, lga, segment, activating_dealer_id, call_count, incoming_share, clustered_share, active_hours, loss_ngn\n",
-        "FROM sim_box_candidates WHERE event_date = (SELECT max(event_date) FROM sim_box_daily) ORDER BY loss_ngn DESC\n"
+        "SELECT subscriber_id, sum(loss_ngn) OVER (PARTITION BY subscriber_id) AS loss_30d_ngn, count(*) OVER (PARTITION BY subscriber_id) AS days_flagged, first_flagged_date, event_date AS last_flagged_date,\n",
+        "  state_code, lga, segment, activating_dealer_id, outgoing_call_count, incoming_share, clustered_share, active_hours\n",
+        "FROM sim_box_candidates WHERE event_date >= (SELECT max(loss_date) FROM leakage_daily) - INTERVAL 29 DAYS\n",
+        "QUALIFY row_number() OVER (PARTITION BY subscriber_id ORDER BY event_date DESC) = 1\n",
+        "ORDER BY loss_30d_ngn DESC\n"
       ]
     }
   ],
@@ -684,8 +687,36 @@
                       "expression": "`subscriber_id`"
                     },
                     {
+                      "name": "loss_30d_ngn",
+                      "expression": "`loss_30d_ngn`"
+                    },
+                    {
+                      "name": "days_flagged",
+                      "expression": "`days_flagged`"
+                    },
+                    {
+                      "name": "last_flagged_date",
+                      "expression": "`last_flagged_date`"
+                    },
+                    {
                       "name": "first_flagged_date",
                       "expression": "`first_flagged_date`"
+                    },
+                    {
+                      "name": "outgoing_call_count",
+                      "expression": "`outgoing_call_count`"
+                    },
+                    {
+                      "name": "incoming_share",
+                      "expression": "`incoming_share`"
+                    },
+                    {
+                      "name": "clustered_share",
+                      "expression": "`clustered_share`"
+                    },
+                    {
+                      "name": "active_hours",
+                      "expression": "`active_hours`"
                     },
                     {
                       "name": "state_code",
@@ -702,26 +733,6 @@
                     {
                       "name": "activating_dealer_id",
                       "expression": "`activating_dealer_id`"
-                    },
-                    {
-                      "name": "call_count",
-                      "expression": "`call_count`"
-                    },
-                    {
-                      "name": "incoming_share",
-                      "expression": "`incoming_share`"
-                    },
-                    {
-                      "name": "clustered_share",
-                      "expression": "`clustered_share`"
-                    },
-                    {
-                      "name": "active_hours",
-                      "expression": "`active_hours`"
-                    },
-                    {
-                      "name": "loss_ngn",
-                      "expression": "`loss_ngn`"
                     }
                   ],
                   "disaggregated": true
@@ -738,8 +749,8 @@
                     "displayName": "Subscriber"
                   },
                   {
-                    "fieldName": "loss_ngn",
-                    "displayName": "Loss",
+                    "fieldName": "loss_30d_ngn",
+                    "displayName": "Loss, 30 days",
                     "format": {
                       "type": "number-currency",
                       "currencyCode": "NGN",
@@ -751,8 +762,28 @@
                     }
                   },
                   {
-                    "fieldName": "call_count",
-                    "displayName": "Calls",
+                    "fieldName": "days_flagged",
+                    "displayName": "Days flagged",
+                    "format": {
+                      "type": "number-plain",
+                      "decimalPlaces": {
+                        "type": "max",
+                        "places": 2
+                      },
+                      "abbreviation": "none"
+                    }
+                  },
+                  {
+                    "fieldName": "last_flagged_date",
+                    "displayName": "Last flagged"
+                  },
+                  {
+                    "fieldName": "first_flagged_date",
+                    "displayName": "First flagged"
+                  },
+                  {
+                    "fieldName": "outgoing_call_count",
+                    "displayName": "Calls made",
                     "format": {
                       "type": "number-plain",
                       "decimalPlaces": {
@@ -797,10 +828,6 @@
                     }
                   },
                   {
-                    "fieldName": "first_flagged_date",
-                    "displayName": "First flagged"
-                  },
-                  {
                     "fieldName": "state_code",
                     "displayName": "State"
                   },
@@ -819,9 +846,9 @@
                 ]
               },
               "frame": {
-                "title": "Candidates on the latest day",
+                "title": "SIMs flagged in the last 30 days",
                 "showTitle": true,
-                "description": "Flagged when a SIM has over 200 calls, under 5% incoming, calls back to back and over 20 active hours",
+                "description": "Flagged when a SIM makes over 200 calls in a day, under 5% of its calls are incoming, calls come back to back, and it is active in over 20 hours. Signals are from the last day it was flagged",
                 "showDescription": true
               }
             }

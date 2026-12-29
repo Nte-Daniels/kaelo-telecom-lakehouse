@@ -28,7 +28,8 @@ Three Databricks AI/BI dashboards, one per question, showing the ten metrics in 
 ### SIM Box Fraud
 - Active candidates, loss on the latest day and in 30 days, and new candidates beside the average of the 7 days before.
 - Candidates and loss per day, new against average, flagged SIMs by state.
-- The candidates themselves, with the four signals, so an investigator can judge the flag and act on it.
+- Every SIM flagged in the last 30 days: its own loss, the days it was flagged, and the four signals from the last of them, so an
+  investigator can judge the flag and act on it. A SIM that has gone quiet stays on the list.
 
 ### Dealer Fraud
 - Flagged dealers, commission paid on dormant SIMs, the part at flagged dealers, and the share of judged SIMs that are dormant.

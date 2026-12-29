@@ -42,6 +42,10 @@ FROM_SILVER = {
         FROM (SELECT dealer_id, count_if(is_judgeable) AS judged, count_if(is_judgeable AND is_dormant) AS dormant,
               coalesce(sum(commission_ngn) FILTER (WHERE is_judgeable AND is_dormant), 0) AS commission FROM {s}.sim_dormancy GROUP BY 1)""",
 }
+# Every SIM flagged in the last 30 days, with its own loss and days. The dashboard's list must hold exactly these.
+LOSS_PER_SIM = """SELECT subscriber_id, sum(revenue_impact_ngn), count(*)
+    FROM {s}.sim_daily_activity CROSS JOIN (SELECT max(event_date) AS last_day FROM {s}.network_events)
+    WHERE is_suspected_sim_box AND datediff(last_day, event_date) < 30 GROUP BY 1"""
 
 
 def queries(name, catalog):
@@ -75,6 +79,7 @@ def main():
     asked = {f"{d}.{q}": s for d in READERS for q, s in queries(d, c).items()}
     with ThreadPoolExecutor(6) as pool:
         truth = dict(zip(asked, pool.map(lambda s: sql(warehouse, s), asked.values())))
+        per_sim = pool.submit(sql, warehouse, LOSS_PER_SIM.format(s=f"{c}.silver"))
         silver = dict(zip(FROM_SILVER, pool.map(lambda s: sql(warehouse, s.format(s=f"{c}.silver")), FROM_SILVER.values())))
 
     check_roles.FOLDER = "/Workspace/Shared/kaelo_dashboard_check"
@@ -105,6 +110,10 @@ def main():
         headline = truth[f"{name}.headline"]
         report("headline figures equal Silver", [] if [[neat(v) for v in r] for r in headline] == [[neat(v) for v in r] for r in silver[name]]
                else [f"dashboard {headline}, Silver {silver[name]}"])
+        if name == "sim_box_fraud":
+            listed = rows([row[:3] for row in truth[f"{name}.candidates"]])
+            report(f"each of the {len(listed)} SIMs flagged in the last 30 days has its own loss, equal to Silver",
+                   [] if listed == rows(per_sim.result()) else [f"dashboard {listed}, Silver {rows(per_sim.result())}"])
         for role in sorted(readers):
             report(f"{role} gets all {len(ours)} queries with the same rows as an administrator",
                    [f"{q}: {str(answers[role][q])[:200]}" for q in ours if rows(answers[role][q]) != rows(truth[q])])
