@@ -96,7 +96,7 @@ total of ₦4,010,106.20 is overstated by about ₦7,650 (0.2%).
 On 13 February an ordinary SIM in Kano starts working as a SIM box (`simulate_day.py`): 1 new candidate against a 7-day average
 of 0, 6 active, ₦57,467.90 lost that day.
 
-With 1,000 customers these are far below what a network with millions of customers would lose. The comparable figure is the rate: about 8% of the value
+With 1,000 customers these are far below what a national network would lose. The comparable figure is the rate: about 8% of the value
 of billable usage is never billed.
 
 ## Checks (`src/gold/check_gold.py`, read-only)
