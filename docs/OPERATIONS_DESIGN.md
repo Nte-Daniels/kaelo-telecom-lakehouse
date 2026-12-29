@@ -1,6 +1,7 @@
 # Daily run, alerts and deployment
 
-Status: approved on 26 December 2026 and built. The first night started by Databricks is still to be seen.
+Status: approved on 26 December 2026 and built. The first night started by Databricks ran on 29 December 2026: it began at 02:20,
+finished at 02:28, and the 05:00 check passed.
 
 The brief asks for a run between 02:00 and 06:00 Lagos time, an immediate alert on failure, and Databricks Asset Bundles with
 GitHub Actions. Today every step is started by hand from a laptop.
