@@ -209,7 +209,8 @@ def dealer_risk():
                 expr("count(*)").alias("activated_sim_count"),
                 expr("count_if(is_judgeable)").alias("judged_sim_count"),
                 expr("count_if(is_judgeable AND is_dormant)").alias("dormant_sim_count"),
-                expr("count_if(NOT is_judgeable)").alias("not_yet_judged_sim_count"),
+                expr("count_if(NOT is_judgeable AND NOT left_unused)").alias("not_yet_judged_sim_count"),
+                expr("count_if(left_unused)").alias("left_unused_sim_count"),  # went to another network, so never judged
                 expr("coalesce(sum(commission_ngn) FILTER (WHERE is_judgeable AND is_dormant), 0)").alias("dormant_commission_ngn"),
             )
             .withColumn("dormant_share", expr("try_divide(dormant_sim_count, judged_sim_count)"))
@@ -235,8 +236,8 @@ def leakage_daily():
         col("event_date").alias("day"), col("loss_ngn").alias("amount"), col("active_candidate_count").alias("items"))
     dormant = spark.read.table("dormant_sims").groupBy(col("judged_date").alias("day")).agg(
         expr("sum(commission_ngn)").alias("amount"), expr("count(*)").alias("items"))
-    # SIMs whose 30 days ended that day but could not be judged.
-    unjudged = spark.read.table(f"{SILVER}.sim_dormancy").where("NOT is_judgeable").groupBy(
+    # SIMs whose 30 days ended that day but could not be judged for lack of data.
+    unjudged = spark.read.table(f"{SILVER}.sim_dormancy").where("NOT is_judgeable AND NOT left_unused").groupBy(
         col("window_end_date").alias("day")).agg(expr("count(*)").alias("unjudged"))
 
     def one_question(name, losses, complete, first_day_number):

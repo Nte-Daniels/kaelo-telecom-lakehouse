@@ -7,7 +7,7 @@ from simple_salesforce import Salesforce
 access_token, instance_url = get_salesforce_jwt_token()
 sf = Salesforce(instance_url=instance_url, session_id=access_token)
 
-for obj_name in ["NC_SIM_Activation__c", "NC_Subscriber__c", "NC_Dealer__c"]:
+for obj_name in ["NC_Port_Event__c", "NC_SIM_Activation__c", "NC_Subscriber__c", "NC_Dealer__c"]:
     records = sf.query_all(f"SELECT Id FROM {obj_name}")["records"]
     ids = [{"Id": r["Id"]} for r in records]
     if ids:

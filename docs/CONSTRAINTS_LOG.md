@@ -15,7 +15,7 @@
 ## Constraint 3: Salesforce Developer Edition Data Storage Limit
 **Issue:** Original run got partial data in (500 dealers, 5 subscribers, 4,600 activations) before silently failing further inserts. Root cause invisible until `bulk_insert()` was updated to log actual failure reasons.
 **Real number confirmed:** Org's data storage cap is **~5MB** (confirmed via Setup → Company Info showing "10.3 MB (206%)" used). Salesforce charges **2KB per record, flat, regardless of field count** — giving a real budget of ~2,560 total records across all custom objects.
-**Resolution:** Cleaned all existing test data (`cleanup_sf.py`, bulk delete via `simple_salesforce`), then scaled backfill to `NUM_SUBSCRIBERS=1,000`, `NUM_DEALERS=150`, `NUM_ACTIVATIONS=500` (1,650 records ≈ 3.3MB, ~1.7MB headroom left).
+**Resolution:** Cleaned all existing test data (`cleanup_sf.py`, bulk delete via `simple_salesforce`), then scaled backfill to `NUM_SUBSCRIBERS=1,000`, `NUM_DEALERS=150`, `NUM_ACTIVATIONS=500` (1,650 records ≈ 3.3MB, ~1.7MB headroom left). With the 20 duplicates and 87 port requests added since, it is 1,757 records ≈ 3.4MB; the validator stops at 2,000.
 **Production difference:** Real Salesforce (Enterprise/Unlimited) storage scales with user licenses and can be purchased in bulk — though at real prices (~$125/month per 500MB on standard editions per current market pricing), which is itself a reason a real 8.2M-subscriber telecom would likely not store full subscriber history in Salesforce custom objects at that volume, keeping only an active/recent subset there instead.
 
 ## Constraint 4: `Tariff_Plan_ID__c` Incorrectly Configured as Unique

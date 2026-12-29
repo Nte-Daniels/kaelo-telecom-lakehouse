@@ -463,6 +463,61 @@ def generate_duplicate_subscribers(subscribers: list, truth: dict) -> list[dict]
     return duplicates
 
 
+def generate_port_events(subscribers: list, activations: list, truth: dict) -> tuple[list[dict], dict]:
+    """Requests to bring a number in from another network, or take it to one (brief, 4.1).
+
+    Three concern a SIM that was never used, to test who may be blamed for it:
+      left      went on day 12, so nobody can say whether it would have been used
+      refused   asked on day 12 and was refused, so the SIM stayed and is still dormant
+      too_late  went on day 31, after the 30 days, so it is still dormant
+    """
+    rng = stage_rng("port_events")
+    by_name = {s["Name"]: s for s in subscribers}
+    events = []
+
+    def add(subscriber, direction, asked, completed):
+        events.append({
+            "Subscriber_ID__c":  subscriber,
+            "Direction__c":      direction,
+            "Other_Network__c":  rng.choice(["NETWORK_A", "NETWORK_B", "NETWORK_C"]),
+            "Status__c":         "COMPLETED" if completed else "REJECTED",
+            "Requested_Date__c": str(asked),
+            "Completed_Date__c": str(completed) if completed else None,
+        })
+
+    before = START_DATE - timedelta(days=1)
+    for s in subscribers:
+        if s["Status__c"] == "PORTED_OUT":
+            joined = date.fromisoformat(s["Activation_Date__c"])
+            left = random_date(rng, min(joined + timedelta(days=30), before), before)
+            add(s["Name"], "OUT", max(joined, left - timedelta(days=2)), left)
+    older = [s for s in subscribers if s["Status__c"] == "ACTIVE" and s["Activation_Date__c"] < str(START_DATE)]
+    chosen = rng.sample(older, 35)
+    for s in chosen[:30]:
+        joined = date.fromisoformat(s["Activation_Date__c"])
+        add(s["Name"], "IN", joined - timedelta(days=1), joined)
+    for s in chosen[30:]:
+        add(s["Name"], "OUT", random_date(rng, date(2025, 6, 1), before), None)
+
+    # Never used, judged by the end of the backfill, and not part of another planted case
+    unused = [a for a in activations if by_name[a["Subscriber_ID__c"]]["MSISDN__c"] in truth["dormant"]
+              and a["Activation_Timestamp__c"][:10] <= str(END_DATE - timedelta(days=DORMANCY_DAYS + 1))
+              and a["Subscriber_ID__c"] not in ("SUB000006", "SUB000177", "SUB000445")]
+    honest = [a for a in unused if a["Dealer_ID__c"] not in truth["fraud_dealers"]]
+    cases = {"left": honest[0], "refused": honest[1], "too_late": next(a for a in unused if a["Dealer_ID__c"] in truth["fraud_dealers"])}
+    for case, days in (("left", 12), ("refused", 12), ("too_late", DORMANCY_DAYS + 1)):
+        name = cases[case]["Subscriber_ID__c"]
+        day = date.fromisoformat(cases[case]["Activation_Timestamp__c"][:10]) + timedelta(days=days)
+        add(name, "OUT", day - timedelta(days=2), None if case == "refused" else day)
+        if case != "refused":
+            by_name[name]["Status__c"] = "PORTED_OUT"
+
+    events.sort(key=lambda e: (e["Requested_Date__c"], e["Subscriber_ID__c"]))
+    events = [{"Name": f"PRT{i + 1:06d}", **e} for i, e in enumerate(events)]
+    log.info(f"Generated {len(events)} port events")
+    return events, {case: a["Subscriber_ID__c"] for case, a in cases.items()}
+
+
 # ── 4. Generate Network Events (NOS → Neon) ───────────────────────────────────
 def choose_special_sims(subscribers: list) -> dict:
     """Pick the SIM boxes and the legitimate heavy users from established, active subscribers."""
@@ -625,7 +680,7 @@ def get_salesforce_jwt_token():
     return token_data["access_token"], token_data["instance_url"]
 
 
-def push_to_salesforce(subscribers: list, dealers: list, activations: list):
+def push_to_salesforce(subscribers: list, dealers: list, activations: list, port_events: list):
     log.info("Connecting to Salesforce via JWT Bearer Flow...")
     access_token, instance_url = get_salesforce_jwt_token()
     sf = Salesforce(instance_url=instance_url, session_id=access_token)
@@ -650,6 +705,7 @@ def push_to_salesforce(subscribers: list, dealers: list, activations: list):
     bulk_insert(dealers,     "NC_Dealer__c")
     bulk_insert(subscribers, "NC_Subscriber__c")
     bulk_insert(activations, "NC_SIM_Activation__c")
+    bulk_insert(port_events, "NC_Port_Event__c")
 
 
 # ── 8. Push to Neon PostgreSQL ────────────────────────────────────────────────
@@ -786,9 +842,10 @@ def build_crm() -> dict:
     dealers     = generate_dealers()
     activations, dealer_truth = generate_activations(subscribers, dealers)
     truth = {**dealer_truth, **choose_special_sims(subscribers)}
+    port_events, truth["ported"] = generate_port_events(subscribers, activations, truth)
     subscribers += generate_duplicate_subscribers(subscribers, truth)
     return {
-        "subscribers": subscribers, "dealers": dealers, "activations": activations,
+        "subscribers": subscribers, "dealers": dealers, "activations": activations, "port_events": port_events,
         # Who is fraudulent or legitimately busy. Used to generate and to score, never loaded to a source.
         "ground_truth": truth,
     }
@@ -811,7 +868,7 @@ if __name__ == "__main__":
     data = build_all()
 
     # Load to sources
-    push_to_salesforce(data["subscribers"], data["dealers"], data["activations"])
+    push_to_salesforce(data["subscribers"], data["dealers"], data["activations"], data["port_events"])
     push_to_neon(data["network_events"], data["recharge_events"])
     write_billing_files(data["billing_records"])
 

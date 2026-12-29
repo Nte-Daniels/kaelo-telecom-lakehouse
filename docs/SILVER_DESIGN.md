@@ -18,6 +18,7 @@ questions at the most detailed level. Gold only adds up and presents Silver resu
 | `subscriber_history` | number and period | crm_subscribers_raw | SCD type 2 on the hashed number: who held it, on which plan |
 | `dealers` | dealer version | crm_dealers_raw | SCD type 2 |
 | `sim_activations` | activation | crm_activations_raw | latest snapshot, typed |
+| `port_events` | port request | crm_port_events_raw | latest snapshot, typed |
 | `cell_towers` | cell | tower_reference_raw | typed |
 | `tariff_rates` | plan, service, start date | tariff_reference_raw | typed, effective dates |
 | `network_events` | NOS event | network_events_raw | typed, deduplicated, `is_billable`, located |
@@ -171,6 +172,10 @@ as in Q1. Incoming calls aren't bypassed traffic.
 - `is_judgeable`: all 24 NOS hours were accepted for every day from activation to 30 days after it, and the subscriber is known.
 - `is_dormant`: no call made, SMS sent or data used from the activation date to 30 days after it (brief, 5.3). NULL when that
   can't be known yet: missing data must not count against a dealer.
+- `left_unused`: the number moved to another network within the 30 days and was never used here. It isn't judged, because nobody can
+  say what the SIM would have done, and it isn't missing data either. It leaves the dealer's share and the commission figure, and
+  `ported_out_date` keeps it visible. The brief doesn't cover this case, so the rule is ours.
+- A refused request changes nothing, and neither does leaving after the 30 days. A SIM that was used before it left is judged as usual.
 - Incoming calls and top-ups don't count as use, because a dealer can ring or top up a SIM to make it look alive. They are
   kept in `incoming_in_window` and `top_ups_in_window`, so an investigator can see them.
 - The commission comes from the activation. Gold adds the dealer's details from the version valid on that date.

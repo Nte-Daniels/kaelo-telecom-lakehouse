@@ -1,5 +1,5 @@
 """
-Exports dealers, subscribers and SIM activations from Salesforce as full daily
+Exports dealers, subscribers, SIM activations and port events from Salesforce as full daily
 snapshots, as the brief describes. Each object has its own folder, so each
 Bronze table reads only its own files.
 
@@ -29,6 +29,7 @@ OBJECTS = {
     "dealers": "NC_Dealer__c",
     "subscribers": "NC_Subscriber__c",
     "activations": "NC_SIM_Activation__c",
+    "port_events": "NC_Port_Event__c",
 }
 
 # Explicit field lists — Salesforce's FIELDS(ALL) shorthand requires a
@@ -50,6 +51,10 @@ FIELD_MAPS = {
         "Id", "Name", "Subscriber_ID__c", "Dealer_ID__c", "LGA_Code__c",
         "State_Code__c", "SIM_Type__c", "Activation_Commission_NGN__c",
         "Activation_Timestamp__c",
+    ],
+    "NC_Port_Event__c": [
+        "Id", "Name", "Subscriber_ID__c", "Direction__c", "Other_Network__c", "Status__c",
+        "Requested_Date__c", "Completed_Date__c",
     ],
 }
 
@@ -84,7 +89,7 @@ def without_raw_numbers(subscribers):
 def extract_day(day):
     token, instance_url = get_salesforce_jwt_token()
     sf = Salesforce(instance_url=instance_url, session_id=token)
-    # All three are read before any is sent, so one failure sends none of them.
+    # All are read before any is sent, so one failure sends none of them.
     records = {label: fetch_object(sf, object_name) for label, object_name in OBJECTS.items()}
     records["subscribers"] = without_raw_numbers(records["subscribers"])
     return [[Extract(f"crm_{label}", f"crm/{label}", f"crm_{label}_{day:%Y%m%d}", "json",

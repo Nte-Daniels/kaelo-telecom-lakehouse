@@ -43,12 +43,13 @@ TABLES = {
 } | {f"silver.{table}": (questions, "Data Engineering", ()) for table, questions in {
     "landing_audit": ALL, "subscribers": ALL, "subscribers_scd2": ALL, "subscriber_history": ALL, "cell_towers": ALL,
     "network_events": ALL, "tariff_rates": "Q1", "billing_records": "Q1", "billing_reconciliation": "Q1",
-    "sim_daily_activity": "Q2", "sim_box_labels": "Q2", "recharge_events": "Q3", "sim_activations": "Q3",
+    "sim_daily_activity": "Q2", "sim_box_labels": "Q2", "recharge_events": "Q3", "sim_activations": "Q3", "port_events": "Q3",
     "sim_dormancy": "Q3", "dealers": "Q3", "dealers_scd2": "Q3"}.items()}
 
 # Tag personal_data: pseudonym (stands for one customer), business (a dealer), staff, or none.
 PERSONAL = {
     "msisdn_hash": "pseudonym", "destination_msisdn_hash": "pseudonym", "subscriber_id": "pseudonym", "activation_id": "pseudonym",
+    "port_event_id": "pseudonym",
     "dealer_id": "business", "activating_dealer_id": "business", "dealer_name": "business", "approved_by": "staff",
     "plan_name": "none", "state_name": "none", "file_name": "none", "_source_file_name": "none",
 }

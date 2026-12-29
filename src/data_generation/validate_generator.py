@@ -25,7 +25,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import generate_all as g
 
 NUM_DAYS = (g.END_DATE - g.START_DATE).days + 1
-FREE_TIER_CRM_RECORDS = 1_700
+FREE_TIER_CRM_RECORDS = 2_000   # 2KB each, so about 4MB of the 5MB
 
 CHECKS = []
 
@@ -45,6 +45,7 @@ class Data:
         self.subs = pd.DataFrame(built["subscribers"])
         self.dealers = pd.DataFrame(built["dealers"])
         self.acts = pd.DataFrame(built["activations"])
+        self.ports = pd.DataFrame(built["port_events"])
         self.nos = built["network_events"]
         self.rvms = built["recharge_events"]
         self.brms = built["billing_records"]
@@ -87,7 +88,7 @@ def _(d):
 
 @check("VOL", "CRM fits the 5MB Salesforce cap")
 def _(d):
-    n = len(d.subs) + len(d.dealers) + len(d.acts)
+    n = len(d.subs) + len(d.dealers) + len(d.acts) + len(d.ports)
     return n <= FREE_TIER_CRM_RECORDS, f"{n:,} records, about {n * 2 / 1024:.1f}MB"
 
 
@@ -97,6 +98,7 @@ def _(d):
         "session_id": d.nos["session_id"].duplicated().sum(),
         "event_id": d.rvms["event_id"].duplicated().sum(),
         "invoice_line_id": d.brms["invoice_line_id"].duplicated().sum(),
+        "port_event": d.ports["Name"].duplicated().sum(),
         "subscriber": d.subs["Name"].duplicated().sum(),
         "activation": d.acts["Name"].duplicated().sum(),
     }
@@ -255,14 +257,24 @@ def _(d):
         f"{len(found & truth)} of {len(truth)} found, {len(found - truth)} false alarms, exposure ₦{exposure:,.0f}")
 
 
-@check("B7", "Dormant SIMs are ACTIVE in CRM but have no trace of usage")
+@check("B7", "Dormant SIMs are ACTIVE in CRM, or left for another network, and have no trace of usage")
 def _(d):
     dormant = {g.hash_msisdn(m) for m in d.truth["dormant"]}
     seen = pd.concat([d.nos["msisdn_hash"], d.nos["destination_msisdn_hash"],
                       d.rvms["msisdn_hash"], d.brms["msisdn_hash"]])
     traces = seen.isin(dormant).sum()
     active = sum(d.current["Status__c"].get(h) == "ACTIVE" for h in dormant)
-    return len(dormant) == active == 100 and traces == 0, f"{active} of {len(dormant)} ACTIVE, {traces} events"
+    left = sum(d.current["Status__c"].get(h) == "PORTED_OUT" for h in dormant)
+    return len(dormant) == active + left == 100 and left == 2 and traces == 0, f"{active} ACTIVE, {left} left, {traces} events"
+
+
+@check("E4", "Every customer who left has one completed port-out, and nobody uses a SIM after leaving")
+def _(d):
+    out = d.ports[(d.ports["Direction__c"] == "OUT") & (d.ports["Status__c"] == "COMPLETED")]
+    gone = set(d.subs.loc[d.subs["Status__c"] == "PORTED_OUT", "Name"])
+    hashes = set(d.subs.loc[d.subs["Name"].isin(gone), "msisdn_hash"])
+    used = d.nos["msisdn_hash"].isin(hashes).sum()
+    return set(out["Subscriber_ID__c"]) == gone and out["Subscriber_ID__c"].is_unique and used == 0, f"{len(gone)} left, {used} events"
 
 
 # ── B8: tariff rates ─────────────────────────────────────────────────────────

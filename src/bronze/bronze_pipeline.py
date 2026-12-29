@@ -115,13 +115,29 @@ def crm_activations_raw():
     return add_source_metadata(df)
 
 
+# ── CRM: Port Events ──────────────────────────────────────────────────────
+CRM_PORT_EVENTS_PATH = f"{LANDING}/crm/port_events/"
+
+@dlt.table(
+    name="crm_port_events_raw",
+    comment="Raw port-in and port-out requests from Salesforce CRM full daily extract. Contains repeated snapshots across runs by design.",
+    table_properties={"quality": "bronze"}
+)
+@dlt.expect_or_drop("valid_port_event_id", "Id IS NOT NULL")
+def crm_port_events_raw():
+    df = (
+        spark.readStream
+            .format("cloudFiles")
+            .option("cloudFiles.format", "json")
+            .option("cloudFiles.schemaLocation", f"{LANDING}/_schemas/crm_port_events/")
+            .load(CRM_PORT_EVENTS_PATH)
+    )
+    return add_source_metadata(df)
+
+
 # ── NOS: Network Events ───────────────────────────────────────────────────
-# Bronze captures raw fields + source metadata only. The brief's documented
-# session_id format quirk (changed in a 2024 firmware upgrade) is a
-# classification/business-rule concern, deferred to Silver. This synthetic
-# dataset only spans Jan-Feb 2026 (post-2024), so the Silver-layer
-# classification logic will not actually encounter a legacy-format record
-# in this project; documented as an untested path in the Constraints Log.
+# Bronze captures raw fields + source metadata only. The session_id format
+# changed in a 2024 firmware upgrade; Silver tells the two formats apart.
 NOS_PATH = f"{LANDING}/nos/"
 
 @dlt.table(

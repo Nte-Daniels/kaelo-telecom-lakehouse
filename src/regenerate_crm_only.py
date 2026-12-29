@@ -18,6 +18,6 @@ from generate_all import build_crm, push_to_salesforce
 if __name__ == "__main__":
     crm = build_crm()
 
-    push_to_salesforce(crm["subscribers"], crm["dealers"], crm["activations"])
+    push_to_salesforce(crm["subscribers"], crm["dealers"], crm["activations"], crm["port_events"])
 
     print("CRM-only regeneration and push complete.")

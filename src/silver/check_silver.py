@@ -40,11 +40,12 @@ B, S = f"{CATALOG}.bronze", f"{CATALOG}.silver"
 
 EQUAL = "all equal, above zero"
 TABLES = [f"{B}.{t}" for t in ("landing_manifests_raw", "brms_billing_raw", "crm_dealers_raw", "crm_subscribers_raw",
-          "crm_activations_raw", "network_events_raw", "recharge_events_raw", "tower_reference_raw", "tariff_reference_raw")]
-TABLES += [f"{S}.{t}" for t in ("landing_audit", "subscribers", "subscriber_history", "sim_activations", "cell_towers",
+          "crm_activations_raw", "crm_port_events_raw", "network_events_raw", "recharge_events_raw", "tower_reference_raw", "tariff_reference_raw")]
+TABLES += [f"{S}.{t}" for t in ("landing_audit", "subscribers", "subscriber_history", "sim_activations", "port_events", "cell_towers",
            "tariff_rates", "network_events", "recharge_events", "billing_records", "billing_reconciliation",
            "sim_daily_activity", "sim_box_labels", "sim_dormancy", "dealers")]
-LANDED = ("network_events_raw", "recharge_events_raw", "brms_billing_raw", "crm_dealers_raw", "crm_subscribers_raw", "crm_activations_raw")
+LANDED = ("network_events_raw", "recharge_events_raw", "brms_billing_raw", "crm_dealers_raw", "crm_subscribers_raw", "crm_activations_raw",
+          "crm_port_events_raw")
 
 
 def usable(table):
@@ -74,6 +75,7 @@ NOS, RVMS, BRMS = latest("network_events_raw"), latest("recharge_events_raw"), l
 NOS_DAYS, BRMS_DAYS = complete_days("nos", 24), complete_days("brms", 1)
 IS_CHARGE = "coalesce(rating_status, '') NOT IN ('CREDIT_NOTE', 'TAX')"
 CRM_SUBSCRIBERS, CRM_ACTIVATIONS = latest_crm("crm_subscribers_raw"), latest_crm("crm_activations_raw")
+CRM_PORT_EVENTS = latest_crm("crm_port_events_raw")
 SNAPSHOT_DATE = "to_date(regexp_extract(_source_file_name, '([0-9]{8})', 1), 'yyyyMMdd')"
 
 # Who held each number according to each CRM snapshot, and the days that snapshot speaks for.
@@ -118,6 +120,12 @@ CHECKS = [
          JOIN {CRM_ACTIVATIONS} r ON a.activation_id = r.Name
          WHERE string(a.activation_date) = substr(r.Activation_Timestamp__c, 1, 10)
          AND a.commission_ngn = double(r.Activation_Commission_NGN__c)""", EQUAL),
+    ("port_events: one row for every request in the newest CRM snapshot, for a known customer, unchanged",
+     f"""SELECT count(*), count(DISTINCT port_event_id), (SELECT count(*) FROM {CRM_PORT_EVENTS}),
+         (SELECT count(*) FROM {S}.port_events p JOIN {CRM_PORT_EVENTS} r ON p.port_event_id = r.Name AND p.subscriber_id = r.Subscriber_ID__c
+             AND p.direction = r.Direction__c AND p.status = r.Status__c AND string(p.completed_date) <=> string(r.Completed_Date__c)
+             WHERE p.subscriber_id IN (SELECT Name FROM {usable("crm_subscribers_raw")}))
+         FROM {S}.port_events""", EQUAL),
     ("cell_towers: 9,000 rows, one per cell",
      f"SELECT count(*), count(DISTINCT cell_id) FROM {S}.cell_towers", ["9000", "9000"]),
     ("tariff_rates: one rate for each of 15 plan and service pairs",
@@ -215,19 +223,22 @@ CHECKS = [
     ("Q3: one row per activation",
      f"""SELECT count(*), count(DISTINCT activation_id), (SELECT count(*) FROM {S}.sim_activations) FROM {S}.sim_dormancy""", EQUAL),
     ("Q3: judgeable SIMs without 31 complete days of data, and others that should have been judged",
-     f"""SELECT count_if(is_judgeable AND days < 31), count_if(NOT is_judgeable AND days = 31) FROM
-         (SELECT activation_id, any_value(is_judgeable) AS is_judgeable, count(period_date) AS days FROM {S}.sim_dormancy
+     f"""SELECT count_if(is_judgeable AND days < 31), count_if(NOT is_judgeable AND NOT left_unused AND days = 31) FROM
+         (SELECT activation_id, any_value(is_judgeable) AS is_judgeable, any_value(left_unused) AS left_unused, count(period_date) AS days FROM {S}.sim_dormancy
          LEFT JOIN {NOS_DAYS} ON period_date BETWEEN activation_date AND window_end_date GROUP BY 1)""", ["0", "0"]),
-    ("Q3: the same dormant SIMs are found straight from Bronze, without Silver",
+    ("Q3: the same dormant SIMs, and those that left unused, are found straight from Bronze, without Silver",
      f"""SELECT count(*), count(b.id), count(q.id) FROM
-         (SELECT a.Name AS id FROM {CRM_ACTIVATIONS} a
+         (SELECT a.Name || if(EXISTS (SELECT 1 FROM {CRM_PORT_EVENTS} p WHERE p.Subscriber_ID__c = a.Subscriber_ID__c AND p.Direction__c = 'OUT'
+              AND p.Status__c = 'COMPLETED' AND datediff(p.Completed_Date__c, substr(a.Activation_Timestamp__c, 1, 10)) BETWEEN 0 AND 30),
+              ' left', ' dormant') AS id FROM {CRM_ACTIVATIONS} a
           JOIN (SELECT DISTINCT Name, msisdn_hash FROM {usable("crm_subscribers_raw")}) s ON a.Subscriber_ID__c = s.Name
           LEFT ANTI JOIN (SELECT msisdn_hash, event_date FROM {NOS} WHERE call_direction = 'MO') e
           ON e.msisdn_hash = s.msisdn_hash
           AND datediff(e.event_date, substr(a.Activation_Timestamp__c, 1, 10)) BETWEEN 0 AND 30
           WHERE a.Name IN (SELECT Name FROM {CRM_ACTIVATIONS} JOIN {NOS_DAYS} ON datediff(period_date,
               substr(Activation_Timestamp__c, 1, 10)) BETWEEN 0 AND 30 GROUP BY 1 HAVING count(*) = 31)) b
-         FULL JOIN (SELECT activation_id AS id FROM {S}.sim_dormancy WHERE is_judgeable AND is_dormant) q ON b.id = q.id""",
+         FULL JOIN (SELECT activation_id || if(left_unused, ' left', ' dormant') AS id FROM {S}.sim_dormancy
+             WHERE left_unused OR (is_judgeable AND is_dormant)) q ON b.id = q.id""",
      EQUAL),
     ("Q3: missing subscriber, dealer, window or commission",
      f"""SELECT count(*) FROM {S}.sim_dormancy WHERE NOT coalesce(is_known_subscriber AND dealer_id IS NOT NULL
@@ -280,12 +291,16 @@ BASELINE = [
          abs(sum(exposure) FILTER (WHERE dormant / judged > 0.30) - 49853) <= 1
          FROM (SELECT dealer_id, count(*) AS judged, count_if(is_dormant) AS dormant,
                sum(commission_ngn) FILTER (WHERE is_dormant) AS exposure FROM {S}.sim_dormancy
-               WHERE is_judgeable AND window_end_date <= DATE'2026-02-10' GROUP BY 1)""", ["400", "85", "15", "true"]),
+               WHERE is_judgeable AND window_end_date <= DATE'2026-02-10' GROUP BY 1)""", ["399", "84", "15", "true"]),
     ("Q3 the dormant SIMs that were only called or only topped up are still dormant (add_dormancy_cases.py)",
      f"""SELECT count_if(subscriber_id = 'SUB000006' AND incoming_in_window = 1 AND top_ups_in_window = 0),
          count_if(subscriber_id = 'SUB000177' AND incoming_in_window = 0 AND top_ups_in_window = 1), count(*)
          FROM {S}.sim_dormancy WHERE is_judgeable AND is_dormant AND incoming_in_window + top_ups_in_window > 0""",
      ["1", "1", "2"]),
+    ("Q3 a number that left on day 12 isn't judged; one refused, and one that left on day 31, are still dormant (add_port_events.py)",
+     f"""SELECT count_if(subscriber_id = 'SUB000191' AND left_unused AND NOT is_judgeable AND is_dormant IS NULL AND ported_out_date = DATE'2026-01-14'),
+         count_if(subscriber_id IN ('SUB000174', 'SUB000198') AND is_judgeable AND is_dormant AND ported_out_date IS NULL), count_if(left_unused)
+         FROM {S}.sim_dormancy WHERE window_end_date <= DATE'2026-02-10'""", ["1", "2", "1"]),
     ("Q1 a full credit, a part credit, a correction, and a credit for a call never billed (add_billing_corrections.py)",
      f"""SELECT count_if(cdr_id = 'CDR0001F61E69D9' AND status = 'CREDITED' AND billed_amount_ngn <=> 12.80 AND credited_amount_ngn = 12.80 AND is_credit_without_charge = false),
          count_if(cdr_id = 'CDR003982E34677' AND status = 'BILLED' AND billed_amount_ngn <=> 269.70 AND credited_amount_ngn = 100.00 AND is_credit_without_charge = false),

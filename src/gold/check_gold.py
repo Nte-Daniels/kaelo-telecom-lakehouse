@@ -90,7 +90,7 @@ CHECKS = [
          FROM {G}.dormant_sims""", ["true"] * 2),
     ("Q3: dealers cover every activation, and their dormant SIMs and commission equal the evidence",
      f"""SELECT sum(activated_sim_count) = (SELECT count(*) FROM {S}.sim_activations),
-         sum(judged_sim_count + not_yet_judged_sim_count) = sum(activated_sim_count),
+         sum(judged_sim_count + not_yet_judged_sim_count + left_unused_sim_count) = sum(activated_sim_count),
          sum(dormant_sim_count) = (SELECT count(*) FROM {G}.dormant_sims),
          sum(dormant_commission_ngn) = (SELECT sum(commission_ngn) FROM {G}.dormant_sims) FROM {G}.dealer_risk""", ["true"] * 4),
     ("Q3: dealers whose flag breaks the 30% rule, or without current details",
@@ -128,13 +128,13 @@ BASELINE = [
          max(rolling_30d_amount_ngn) FILTER (WHERE question = 'DEALER_COMMISSION'),
          bool_or(has_full_30_days) FILTER (WHERE question = 'UNBILLED_USAGE'),
          bool_or(has_full_30_days) FILTER (WHERE question = 'DEALER_COMMISSION')
-         FROM {G}.leakage_daily WHERE loss_date = DATE'2026-02-12'""", ["1345366.24", "56121.00", "true", "false"]),
+         FROM {G}.leakage_daily WHERE loss_date = DATE'2026-02-12'""", ["1345366.24", "55662.00", "true", "false"]),
     ("SIM boxes: loss, fewest and most active in a day, new after 1 January",
      f"""SELECT sum(loss_ngn), min(active_candidate_count), max(active_candidate_count), sum(new_candidate_count)
          FROM {G}.sim_box_daily WHERE event_date {UNTIL}""", ["2016410.20", "5", "5", "0"]),
     ("dormant SIMs, dealers and commission",
      f"""SELECT count(*), count(DISTINCT dealer_id), sum(commission_ngn) FROM {G}.dormant_sims WHERE judged_date {UNTIL}""",
-     ["85", "25", "56121.00"]),
+     ["84", "24", "55662.00"]),
     ("13 February: one new SIM box against an average of none, in Kano (simulate_day.py)",
      f"""SELECT any_value(active_candidate_count), any_value(new_candidate_count), any_value(new_candidates_7d_average) = 0,
          any_value(d.loss_ngn), max(CASE WHEN first_flagged_date = d.event_date THEN concat_ws(' ', subscriber_id, state_code) END)

@@ -81,6 +81,7 @@ AUDITED_TABLES = {
     "crm_dealers": "crm_dealers_raw",
     "crm_subscribers": "crm_subscribers_raw",
     "crm_activations": "crm_activations_raw",
+    "crm_port_events": "crm_port_events_raw",
 }
 
 
@@ -312,6 +313,31 @@ def sim_activations():
                 "snapshot_date",
                 "_source_file_name",
             )
+    )
+
+
+# ── CRM: Port Events ─────────────────────────────────────────────────────────
+@dp.materialized_view(
+    name="port_events",
+    comment="One row per request to bring a number in from another network (IN) or take it to one (OUT). Only COMPLETED ones moved.",
+    table_properties=SILVER,
+)
+@dp.expect_or_drop("has_port_event_id", "port_event_id IS NOT NULL")
+@dp.expect("has_subscriber", "subscriber_id IS NOT NULL")
+@dp.expect("valid_direction", "direction IS NOT NULL AND direction IN ('IN', 'OUT')")
+@dp.expect("valid_status", "status IS NOT NULL AND status IN ('COMPLETED', 'REJECTED', 'PENDING')")
+@dp.expect("completed_has_date", "(status <=> 'COMPLETED') = (completed_date IS NOT NULL)")
+def port_events():
+    return latest_snapshot("crm_port_events").select(
+        col("Name").alias("port_event_id"),
+        col("Subscriber_ID__c").alias("subscriber_id"),
+        col("Direction__c").alias("direction"),
+        col("Other_Network__c").alias("other_network"),
+        col("Status__c").alias("status"),
+        expr("try_cast(Requested_Date__c AS DATE)").alias("requested_date"),
+        expr("try_cast(Completed_Date__c AS DATE)").alias("completed_date"),
+        "snapshot_date",
+        "_source_file_name",
     )
 
 
@@ -683,11 +709,23 @@ def sim_dormancy():
             .join(broadcast(complete_days), expr("period_date BETWEEN activation_date AND window_end_date"))
             .groupBy("activation_id").agg(count("*").alias("complete_days"))
     )
+    # The number went to another network before the 30 days were over.
+    left = (
+        activations.select("activation_id", "subscriber_id", "activation_date", "window_end_date")
+            .join(spark.read.table("port_events").where("direction = 'OUT' AND status = 'COMPLETED'")
+                      .select("subscriber_id", "completed_date"), "subscriber_id")
+            .where("completed_date BETWEEN activation_date AND window_end_date")
+            .groupBy("activation_id").agg(expr("min(completed_date)").alias("ported_out_date"))
+    )
     return (
-        activations.join(used, "activation_id", "left").join(covered, "activation_id", "left")
+        activations.join(used, "activation_id", "left").join(covered, "activation_id", "left").join(left, "activation_id", "left")
             # Every day of the window must be complete. That leaves out SIMs that are
             # too new, and SIMs whose usage may be in a file we don't have.
-            .withColumn("is_judgeable", expr(f"is_known_subscriber AND coalesce(complete_days = {DORMANCY_DAYS + 1}, false)"))
+            .withColumn("has_all_days", expr(f"is_known_subscriber AND coalesce(complete_days = {DORMANCY_DAYS + 1}, false)"))
+            # The customer took the number away before using it here, so nobody can say what the
+            # SIM would have done. A SIM that was used first is judged as usual: it was not dormant.
+            .withColumn("left_unused", expr("has_all_days AND ported_out_date IS NOT NULL AND events_in_window IS NULL"))
+            .withColumn("is_judgeable", expr("has_all_days AND NOT left_unused"))
             # NULL means unknown. Missing data must not count against a dealer.
             .withColumn("is_dormant", expr("CASE WHEN events_in_window > 0 THEN false WHEN is_judgeable THEN true END"))
             .select(
@@ -702,6 +740,8 @@ def sim_dormancy():
                 "is_known_subscriber",
                 "is_judgeable",
                 "is_dormant",
+                "left_unused",
+                "ported_out_date",
                 expr("coalesce(events_in_window, 0)").alias("events_in_window"),
                 "first_activity_date",
                 expr("coalesce(incoming_in_window, 0)").alias("incoming_in_window"),

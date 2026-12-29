@@ -26,9 +26,9 @@ YESTERDAY = datetime.now(LAGOS).date() - timedelta(days=1 + DAYS_BEHIND)
 CHECKS = [
     (f"yesterday ({YESTERDAY}) is in Gold, for all three questions",
      f"SELECT count(*) FROM {G}.leakage_daily WHERE loss_date = DATE'{YESTERDAY}'", ["3"]),
-    (f"all three CRM snapshots of {YESTERDAY} are in use",
+    (f"all four CRM snapshots of {YESTERDAY} are in use",
      f"""SELECT count(DISTINCT source) FROM {S}.landing_audit WHERE source LIKE 'crm%' AND status = 'ACCEPTED'
-         AND period_date = DATE'{YESTERDAY}'""", ["3"]),
+         AND period_date = DATE'{YESTERDAY}'""", ["4"]),
     ("days without all 24 network hours, the recharge file and the billing file",
      f"""SELECT count(*), array_join(sort_array(collect_list(string(day))), ', ')
          FROM (SELECT explode(sequence(min(period_date), greatest(max(period_date), DATE'{YESTERDAY}'))) AS day

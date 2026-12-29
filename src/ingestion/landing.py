@@ -148,6 +148,8 @@ def land(extracts, day, resend=False):
                 with open(path, "w", encoding="utf-8", newline="\n") as f:
                     f.writelines(f"{line}\n" for line in ([e.header] if e.header else []) + e.lines)
                 uploads.append((path, f"{LANDING_ROOT}/{e.folder}/{file_name}"))
+        for folder in {e.folder for e in changed if e.lines}:
+            databricks("fs", "mkdir", f"{LANDING_ROOT}/{folder}")  # the first delivery of a new feed has no folder yet
         with ThreadPoolExecutor(4) as pool:
             list(pool.map(lambda u: databricks("fs", "cp", *u), uploads))  # raises if any upload failed
 

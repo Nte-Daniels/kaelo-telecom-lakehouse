@@ -82,6 +82,17 @@ OBJECTS = {
             "Activation_Timestamp__c": {"type": "DateTime"},
         },
     },
+    "NC_Port_Event__c": {
+        "label": "NC Port Event", "plural": "NC Port Events", "name_label": "Port Event ID",
+        "fields": {
+            "Subscriber_ID__c": text(20),
+            "Direction__c": text(5),
+            "Other_Network__c": text(20),
+            "Status__c": text(20),
+            "Requested_Date__c": {"type": "Date"},
+            "Completed_Date__c": {"type": "Date"},
+        },
+    },
 }
 
 
@@ -155,7 +166,7 @@ def check():
 
     crm = build_crm()
     records = {"NC_Dealer__c": crm["dealers"], "NC_Subscriber__c": crm["subscribers"],
-               "NC_SIM_Activation__c": crm["activations"]}
+               "NC_SIM_Activation__c": crm["activations"], "NC_Port_Event__c": crm["port_events"]}
     problems = []
     for obj, spec in OBJECTS.items():
         fields = spec["fields"]

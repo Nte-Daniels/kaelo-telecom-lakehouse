@@ -59,7 +59,7 @@ A seventh table, `dormant_sims`, holds the evidence behind each dealer.
 - The planted answers (`sim_box_labels`) are never read.
 
 ### dealer_risk: one row per dealer who activated SIMs
-- Judged, dormant and too-new SIMs, dormant share, `is_flagged`, `dormant_commission_ngn`, and the dealer's current state, status and tier.
+- Judged, dormant and too-new SIMs, those that left for another network unused (`left_unused_sim_count`, never judged), dormant share, `is_flagged`, `dormant_commission_ngn`, and the dealer's current state, status and tier.
 - `dormant_commission_ngn` covers every dormant SIM, as the brief defines it. Dashboards filter on `is_flagged` for the part
   that belongs to flagged dealers.
 - `is_small_sample` marks dealers with fewer than 5 judged SIMs. The brief sets no minimum, so the flag still follows the 30%
@@ -89,7 +89,7 @@ total of ₦4,010,106.20 is overstated by about ₦7,650 (0.2%).
 | By type | voice 11,988, data 11,551, SMS 6,342 |
 | Unbilled usage, 30 days to 12 February | 20,808 events, ₦1,345,366.24 |
 | SIM boxes | 5 active every day, ₦2,016,410.20, none new after 1 January |
-| Dormant SIMs | 85 of 406 judged, ₦56,121.00 at 25 dealers |
+| Dormant SIMs | 84 of 405 judged, ₦55,662.00 at 24 dealers. One more left for another network unused |
 | Flagged dealers | 15, in 11 states, with ₦49,853.00 of that commission |
 | Credited | ₦119.00 matched to events |
 
@@ -108,7 +108,6 @@ of billable usage is never billed.
 ## Not covered here
 - The three dashboards (E10), access rules (E2), the 02:00–06:00 schedule and alerts (C13).
 - Credit notes with no `cdr_id` (₦50.00 today) belong to no event, so they aren't in `unbilled_usage`. They stay in Silver.
-- A number that moved to another network would count as dormant (E4). Our data has none.
 
 ## Build order
 1. `main_state_code` and `main_lga` in Silver
