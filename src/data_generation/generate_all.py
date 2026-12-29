@@ -150,11 +150,18 @@ def random_ts(rng: random.Random, start: date, end: date) -> datetime:
                     rng.randint(0, 59))
 
 
-def tower_reference_rows() -> list[dict]:
-    """Every cell (CELL1000-CELL9999) with its one fixed LGA and state.
+# What the network team changed in the list of 1 February 2026
+TOWER_CHANGES_FROM = date(2026, 2, 1)
+MOVED_CELLS  = {"CELL7257": "Surulere"}   # was Ikeja; a busy cell, with events before and after
+KATSINA_LGAS = ["Katsina", "Daura", "Funtua"]
+KATSINA_CELLS = 40
 
-    The single source of location: the landed tower_reference.csv and every
-    event's state_code both come from here.
+
+def tower_reference_rows(on: date = START_DATE) -> list[dict]:
+    """Every cell with its LGA and state, as the monthly list in force on that day has it.
+
+    The single source of location: the landed lists and every event's state_code both come from here.
+    Events are placed on the January cells. A move stays inside its state, so their state_code holds.
     """
     rng  = stage_rng("tower_reference")
     rows = []
@@ -168,6 +175,14 @@ def tower_reference_rows() -> list[dict]:
             "state_code": state_code,
             "state_name": state_name,
         })
+    if on >= TOWER_CHANGES_FROM:
+        for row in rows:
+            if row["cell_id"] in MOVED_CELLS:
+                row["lga_code"] = row["lga_name"] = MOVED_CELLS[row["cell_id"]]
+        for i in range(KATSINA_CELLS):
+            lga = KATSINA_LGAS[i % len(KATSINA_LGAS)]
+            rows.append({"cell_id": f"CELL{10000 + i}", "lga_code": lga, "lga_name": lga,
+                         "state_code": "KT", "state_name": "Katsina"})
     return rows
 
 

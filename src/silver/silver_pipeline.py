@@ -23,8 +23,8 @@ SILVER_WITH_TIMES = {**SILVER, "delta.feature.timestampNtz": "supported"}
 #   ACCEPTED    use it
 #   SUPERSEDED  a newer good delivery covers the same period
 #   HELD        do not use it; hold_reason says why
-# A CRM snapshot over 10% smaller than the last good one is held, because every
-# missing dealer would be closed. A person can approve it if the drop is real.
+# A CRM snapshot or tower list over 10% smaller than the last good one is held, because every
+# missing dealer would be closed, and calls at a missing cell would lose their location. A person can approve it if the drop is real.
 # tests/databricks/test_landing_audit.py runs this statement on made-up deliveries.
 LANDING_AUDIT_SQL = """
 WITH landed AS (
@@ -50,7 +50,7 @@ compared AS (
     FULL JOIN {files} f ON l.source = f.source AND l.file_name = f.file_name
     LEFT JOIN approvals a ON a.file_name = coalesce(l.file_name, f.file_name)
 ),
-shrunk AS (  -- walk through each CRM object's snapshots in order, remembering the last good size
+shrunk AS (  -- walk through each full extract's deliveries in order, remembering the last good size
     SELECT source, aggregate(
         array_sort(collect_list(struct(period_date, exported_at, file_name, expected_count, approved_by))),
         CAST((NULL, array()) AS STRUCT<last_good: BIGINT, held: ARRAY<STRING>>),
@@ -58,7 +58,7 @@ shrunk AS (  -- walk through each CRM object's snapshots in order, remembering t
             THEN CAST(struct(acc.last_good, array_append(acc.held, x.file_name)) AS STRUCT<last_good: BIGINT, held: ARRAY<STRING>>)
             ELSE CAST(struct(x.expected_count, acc.held) AS STRUCT<last_good: BIGINT, held: ARRAY<STRING>>) END,
         acc -> acc.held) AS held_files
-    FROM compared WHERE problem IS NULL AND source LIKE 'crm%' GROUP BY source
+    FROM compared WHERE problem IS NULL AND (source LIKE 'crm%' OR source = 'tower_reference') GROUP BY source
 ),
 judged AS (
     SELECT c.*, CASE WHEN problem IS NOT NULL THEN problem
@@ -82,6 +82,7 @@ AUDITED_TABLES = {
     "crm_subscribers": "crm_subscribers_raw",
     "crm_activations": "crm_activations_raw",
     "crm_port_events": "crm_port_events_raw",
+    "tower_reference": "tower_reference_raw",
 }
 
 
@@ -189,20 +190,22 @@ def subscriber_on_day(columns):
     ))
 
 
-HELD_THAT_DAY = "msisdn_hash = held_number AND event_date >= valid_from AND (valid_to IS NULL OR event_date < valid_to)"
+THAT_DAY = "event_date >= valid_from AND (valid_to IS NULL OR event_date < valid_to)"
 
 
 def add_subscriber_and_location(events, cell_column):
-    """Add whoever held the number that day, and the state and LGA of the cell.
+    """Add whoever held the number that day, and the state and LGA the cell had that day.
 
     LEFT joins: an event that matches nothing keeps its row with NULLs and is
     flagged. Both lookups match at most one row, so no event can be repeated.
     """
-    cells = spark.read.table("cell_towers").select(col("cell_id").alias(cell_column), "state_code", "lga")
+    cells = spark.read.table("cell_towers").select(
+        col("cell_id").alias("listed_cell"), "state_code", "lga", "valid_from", "valid_to")
     return (
-        events.join(subscriber_on_day(["subscriber_id"]), expr(HELD_THAT_DAY), "left")
+        events.join(subscriber_on_day(["subscriber_id"]), expr(f"msisdn_hash = held_number AND {THAT_DAY}"), "left")
             .drop("held_number", "valid_from", "valid_to")
-            .join(broadcast(cells), cell_column, "left")
+            .join(broadcast(cells), expr(f"{cell_column} = listed_cell AND {THAT_DAY}"), "left")
+            .drop("listed_cell", "valid_from", "valid_to")
     )
 
 
@@ -343,17 +346,47 @@ def port_events():
 
 # ── Reference: Cell Towers ───────────────────────────────────────────────────
 # LGA names repeat across states, so always join location on state AND LGA.
+#
+# The network team sends the full list each month. A cell gets a new version when its
+# location changes, and is closed when it leaves the list. Its first version counts from
+# the beginning, because a new tower may carry calls before the next list names it.
+# Worked out from every accepted list each time, so a corrected older list also corrects
+# the calls of its month. tests/databricks/test_cell_history.py runs it on made-up lists.
+CELL_HISTORY_SQL = """
+WITH cells AS (
+    SELECT * FROM {lists} JOIN (
+        SELECT list_date, lag(list_date) OVER (ORDER BY list_date) AS previous_list, lead(list_date) OVER (ORDER BY list_date) AS next_list
+        FROM (SELECT DISTINCT list_date FROM {lists})) USING (list_date)
+    QUALIFY row_number() OVER (PARTITION BY list_date, cell_id ORDER BY state_code, lga) = 1
+),
+compared AS (
+    SELECT *, coalesce(lag(list_date) OVER same_cell = previous_list AND lag(state_code) OVER same_cell <=> state_code
+                       AND lag(lga) OVER same_cell <=> lga, false) AS is_unchanged
+    FROM cells WINDOW same_cell AS (PARTITION BY cell_id ORDER BY list_date)
+),
+numbered AS (
+    SELECT *, count_if(NOT is_unchanged) OVER (PARTITION BY cell_id ORDER BY list_date) AS version FROM compared
+)
+SELECT cell_id, state_code, max_by(state_name, list_date) AS state_name, lga,
+    if(version = 1, DATE'1900-01-01', min(list_date)) AS valid_from,
+    max_by(next_list, list_date) AS valid_to,
+    max_by(next_list, list_date) IS NULL AS is_current,
+    min_by(_source_file_name, list_date) AS _source_file_name
+FROM numbered GROUP BY cell_id, version, state_code, lga
+"""
+
+
 @dp.materialized_view(
     name="cell_towers",
-    comment="Cell to state and LGA lookup. Gives each network event its location.",
+    comment="Where each cell was, and when. Gives each event its location. valid_to is the first day it no longer applies.",
     table_properties=SILVER,
 )
 @dp.expect_or_drop("has_cell_id", "cell_id IS NOT NULL")
 @dp.expect("has_location", "state_code IS NOT NULL AND lga IS NOT NULL")
 def cell_towers():
-    return spark.read.table(f"{BRONZE}.tower_reference_raw").select(
-        "cell_id", "state_code", "state_name", col("lga_code").alias("lga"), "_source_file_name"
-    )
+    return spark.sql(CELL_HISTORY_SQL.format(lists=f"""(
+        SELECT cell_id, state_code, state_name, lga_code AS lga, t._source_file_name, a.period_date AS list_date
+        FROM {BRONZE}.tower_reference_raw t JOIN landing_audit a ON a.file_name = t._source_file_name AND a.status = 'ACCEPTED')"""))
 
 
 # ── Reference: Tariff Rates ──────────────────────────────────────────────────
@@ -535,7 +568,7 @@ def billing_reconciliation():
 
     return (
         spark.read.table("network_events").where("is_billable")
-            .join(subscriber_on_day(["segment", "tariff_plan_id"]), expr(HELD_THAT_DAY), "left")  # the plan that day
+            .join(subscriber_on_day(["segment", "tariff_plan_id"]), expr(f"msisdn_hash = held_number AND {THAT_DAY}"), "left")  # the plan that day
             .join(broadcast(rates), rate_applies, "left")
             .join(bills, "cdr_id", "left")
             .join(broadcast(billed_days), "event_date", "left")

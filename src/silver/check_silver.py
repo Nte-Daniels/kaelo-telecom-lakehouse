@@ -45,7 +45,7 @@ TABLES += [f"{S}.{t}" for t in ("landing_audit", "subscribers", "subscriber_hist
            "tariff_rates", "network_events", "recharge_events", "billing_records", "billing_reconciliation",
            "sim_daily_activity", "sim_box_labels", "sim_dormancy", "dealers")]
 LANDED = ("network_events_raw", "recharge_events_raw", "brms_billing_raw", "crm_dealers_raw", "crm_subscribers_raw", "crm_activations_raw",
-          "crm_port_events_raw")
+          "crm_port_events_raw", "tower_reference_raw")
 
 
 def usable(table):
@@ -60,8 +60,8 @@ def latest(table):
         (PARTITION BY split(regexp_replace(_source_file_name, '[.][a-z]+$', ''), '__')[0]))"""
 
 
-def latest_crm(table):
-    """The newest usable CRM snapshot in Bronze."""
+def newest_extract(table):
+    """The newest usable full extract in Bronze: a CRM snapshot or a tower list."""
     return f"(SELECT * FROM {usable(table)} QUALIFY _source_file_name = max(_source_file_name) OVER ())"
 
 
@@ -74,8 +74,8 @@ def complete_days(source, files):
 NOS, RVMS, BRMS = latest("network_events_raw"), latest("recharge_events_raw"), latest("brms_billing_raw")
 NOS_DAYS, BRMS_DAYS = complete_days("nos", 24), complete_days("brms", 1)
 IS_CHARGE = "coalesce(rating_status, '') NOT IN ('CREDIT_NOTE', 'TAX')"
-CRM_SUBSCRIBERS, CRM_ACTIVATIONS = latest_crm("crm_subscribers_raw"), latest_crm("crm_activations_raw")
-CRM_PORT_EVENTS = latest_crm("crm_port_events_raw")
+CRM_SUBSCRIBERS, CRM_ACTIVATIONS = newest_extract("crm_subscribers_raw"), newest_extract("crm_activations_raw")
+CRM_PORT_EVENTS = newest_extract("crm_port_events_raw")
 SNAPSHOT_DATE = "to_date(regexp_extract(_source_file_name, '([0-9]{8})', 1), 'yyyyMMdd')"
 
 # Who held each number according to each CRM snapshot, and the days that snapshot speaks for.
@@ -85,6 +85,13 @@ HOLDERS = f"""(SELECT msisdn_hash, Name, Tariff_Plan_ID__c AS plan, Subscriber_S
     JOIN (SELECT day AS d, lead(day) OVER (ORDER BY day) AS next_day
           FROM (SELECT DISTINCT {SNAPSHOT_DATE} AS day FROM {usable("crm_subscribers_raw")})) ON day = d
     QUALIFY row_number() OVER (PARTITION BY day, msisdn_hash ORDER BY Activation_Date__c DESC, Name DESC) = 1)"""
+
+# Where each cell was according to each monthly tower list, and the days that list speaks for.
+LOCATIONS = f"""(SELECT cell_id, state_code, lga_code, if(day = min(day) OVER (PARTITION BY cell_id), DATE'1900-01-01', day) AS from_day,
+        coalesce(next_day, DATE'9999-01-01') AS until_day
+    FROM (SELECT *, {SNAPSHOT_DATE} AS day FROM {latest("tower_reference_raw")})
+    JOIN (SELECT day AS d, lead(day) OVER (ORDER BY day) AS next_day
+          FROM (SELECT DISTINCT {SNAPSHOT_DATE} AS day FROM {usable("tower_reference_raw")})) ON day = d)"""
 
 # name, SQL returning one row, expected row (values compared as text) or EQUAL
 CHECKS = [
@@ -126,8 +133,17 @@ CHECKS = [
              AND p.direction = r.Direction__c AND p.status = r.Status__c AND string(p.completed_date) <=> string(r.Completed_Date__c)
              WHERE p.subscriber_id IN (SELECT Name FROM {usable("crm_subscribers_raw")}))
          FROM {S}.port_events""", EQUAL),
-    ("cell_towers: 9,000 rows, one per cell",
-     f"SELECT count(*), count(DISTINCT cell_id) FROM {S}.cell_towers", ["9000", "9000"]),
+    ("cell_towers: every cell in the newest list is current, once and with its location",
+     f"""SELECT count(*), count(DISTINCT cell_id), (SELECT count(*) FROM {S}.cell_towers WHERE is_current),
+         (SELECT count(*) FROM {S}.cell_towers c JOIN {newest_extract("tower_reference_raw")} r USING (cell_id)
+             WHERE c.is_current AND c.state_code = r.state_code AND c.lga = r.lga_code)
+         FROM {newest_extract("tower_reference_raw")}""", EQUAL),
+    ("events: every event has the location its cell had that day, according to the monthly lists",
+     f"""SELECT (SELECT count(*) FROM {S}.network_events) + (SELECT count(*) FROM {S}.recharge_events), count(*),
+         count_if(e.state_code = l.state_code AND e.lga = l.lga_code)
+         FROM (SELECT origin_cell_id AS cell_id, event_date, state_code, lga FROM {S}.network_events
+         UNION ALL SELECT redemption_cell_id, event_date, state_code, lga FROM {S}.recharge_events) e JOIN {LOCATIONS} l
+         ON e.cell_id = l.cell_id AND e.event_date >= from_day AND e.event_date < until_day""", EQUAL),
     ("tariff_rates: one rate for each of 15 plan and service pairs",
      f"SELECT count(*), count(DISTINCT tariff_plan_id, service_type), count(rate_ngn) FROM {S}.tariff_rates",
      ["15", "15", "15"]),
@@ -253,7 +269,7 @@ CHECKS = [
          (SELECT count(*) FROM {S}.subscriber_history h WHERE to_json(struct(h.*)) RLIKE '\"0[789][01][0-9]{{8}}\"')""",
      ["0", "0"]),
     ("dealers: one current version for every dealer in the newest CRM snapshot",
-     f"""SELECT count(*), count(DISTINCT dealer_id), (SELECT count(*) FROM {latest_crm("crm_dealers_raw")})
+     f"""SELECT count(*), count(DISTINCT dealer_id), (SELECT count(*) FROM {newest_extract("crm_dealers_raw")})
          FROM {S}.dealers WHERE is_current""", EQUAL),
     ("dealers: every row of every CRM snapshot matches exactly one version valid that day",
      f"""SELECT count(*) = (SELECT count(*) FROM {usable("crm_dealers_raw")}), count(DISTINCT r.Name, r._source_file_name) = count(*)

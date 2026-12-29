@@ -13,13 +13,13 @@ import unittest
 PIPELINE = os.path.join(os.path.dirname(__file__), "..", "..", "src", "silver", "silver_pipeline.py")
 
 
-def audit_sql():
+def pipeline_constant(name):
     """Read the constant without importing the pipeline, which only runs in Databricks."""
     with open(PIPELINE, encoding="utf-8") as f:
         for node in ast.parse(f.read()).body:
-            if isinstance(node, ast.Assign) and node.targets[0].id == "LANDING_AUDIT_SQL":
+            if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", None) == name:
                 return node.value.value
-    raise AssertionError("LANDING_AUDIT_SQL not found")
+    raise AssertionError(f"{name} not found")
 
 
 def cli(*args):
@@ -37,6 +37,8 @@ DELIVERIES = [
     ("crm_activations", "2026-02-11", None, "approved_drop", 300, 300, 2, True),
     ("crm_activations", "2026-02-12", None, "after_drop", 301, 301, 3, False),
     ("crm_subscribers", "2026-02-10", None, "cut_off", 1020, 600, 1, True),
+    ("tower_reference", "2026-01-01", None, "january_list", 9000, 9000, 1, False),
+    ("tower_reference", "2026-02-01", None, "half_a_list", 4500, 4500, 2, False),
     ("brms", "2026-02-09", None, "original", 100, 100, 1, False),
     ("brms", "2026-02-09", None, "correction", 98, 98, 2, False),
     ("brms", "2026-02-10", None, "complete", 100, 100, 1, False),
@@ -55,6 +57,8 @@ EXPECTED = {
     "approved_drop": ("ACCEPTED", None),
     "after_drop": ("ACCEPTED", None),  # the approved size is the new normal
     "cut_off": ("HELD", "COUNT_MISMATCH"),  # approval can't excuse missing rows
+    "january_list": ("ACCEPTED", None),
+    "half_a_list": ("HELD", "SHRANK_OVER_10_PERCENT"),
     "original": ("SUPERSEDED", None),
     "correction": ("ACCEPTED", None),
     "complete": ("ACCEPTED", None),  # a broken correction doesn't replace a good file
@@ -80,7 +84,7 @@ class LandingAuditTest(unittest.TestCase):
                 manifests.append(f"('APPROVAL', NULL, NULL, NULL, {text(name)}, NULL, NULL, 'Test Person')")
             if arrived:
                 files.append(f"('{source}', {text(name)}, {arrived})")
-        sql = audit_sql().format(
+        sql = pipeline_constant("LANDING_AUDIT_SQL").format(
             manifests=f"(SELECT * FROM VALUES {', '.join(manifests)} AS t(record_type, source, period_date, period_hour, "
                       "file_name, record_count, exported_at, approved_by))",
             files=f"(SELECT * FROM VALUES {', '.join(files)} AS t(source, file_name, actual_count))",

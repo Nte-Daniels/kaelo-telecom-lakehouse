@@ -85,7 +85,7 @@ jobs:
           failed=""
           # This project's sources are synthetic, so each night first makes the day it will collect.
           python src/data_generation/simulate_day.py --load || failed="simulator"
-          for source in nos rvms brms crm; do   # one broken source doesn't hold back the others
+          for source in nos rvms brms crm tower_reference; do   # one broken source doesn't hold back the others
             echo "::group::$source"
             python "src/ingestion/export_$source.py" || failed="$failed $source"
             echo "::endgroup::"

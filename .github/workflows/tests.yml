@@ -53,6 +53,5 @@ jobs:
         run: |
           export MSISDN_HASH_KEY=$(openssl rand -hex 32)
           mkdir -p src/data_generation/output
-          python src/ingestion/generate_tower_reference.py
           python src/ingestion/generate_tariff_reference.py
           python src/data_generation/validate_generator.py

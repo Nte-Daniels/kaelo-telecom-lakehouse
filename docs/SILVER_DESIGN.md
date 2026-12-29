@@ -19,7 +19,7 @@ questions at the most detailed level. Gold only adds up and presents Silver resu
 | `dealers` | dealer version | crm_dealers_raw | SCD type 2 |
 | `sim_activations` | activation | crm_activations_raw | latest snapshot, typed |
 | `port_events` | port request | crm_port_events_raw | latest snapshot, typed |
-| `cell_towers` | cell | tower_reference_raw | typed |
+| `cell_towers` | cell and period | tower_reference_raw | where each cell was, and when, from the monthly lists |
 | `tariff_rates` | plan, service, start date | tariff_reference_raw | typed, effective dates |
 | `network_events` | NOS event | network_events_raw | typed, deduplicated, `is_billable`, located |
 | `recharge_events` | recharge | recharge_events_raw | typed, deduplicated |
@@ -28,7 +28,7 @@ questions at the most detailed level. Gold only adds up and presents Silver resu
 | `sim_daily_activity` | SIM and day | network_events | **Q2** |
 | `sim_dormancy` | activation | activations, events, recharges | **Q3** |
 | `sim_box_labels` | SIM | network_events_raw | ground truth, for scoring only |
-| `landing_audit` | delivered file | landing_manifests_raw, all event and CRM tables | which files Silver may use |
+| `landing_audit` | delivered file | landing_manifests_raw, all event and CRM tables, tower lists | which files Silver may use |
 
 Every table keeps `_source_file_name` where one row comes from one source row, so a figure can be traced to its file.
 
@@ -92,7 +92,8 @@ extract can't close dealers.
 ### Network events
 - Deduplicate on `session_id`, so a re-sent file can't count usage twice.
 - `is_billable = call_direction = 'MO'`. This includes data sessions.
-- Location comes from the cell in `cell_towers`. Any CRM location join uses state **and** LGA.
+- Location is where the cell was that day, from the monthly lists in `cell_towers`. A cell that moves does not move its earlier calls.
+  A cell's first version counts from the beginning, because a new tower may carry calls before the next list names it. Any CRM location join uses state **and** LGA.
 - `session_id_format` is `CURRENT`, `PRE_2024` or `UNRECOGNISED`. The brief says the format changed with the 2024 firmware upgrade,
   but not what it was before, so `NCON-<date>-<number>` is our assumption. Anything else is labelled, not guessed at.
 - The label changes nothing else. Bills are matched on `cdr_id`, and no code takes an ID apart, so both formats are treated alike.

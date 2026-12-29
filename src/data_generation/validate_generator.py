@@ -378,9 +378,15 @@ def _(d):
     return ok == 1, f"{ok:.2%}"
 
 
-@check("B11", "tower_reference.csv on disk is current")
+@check("E11", "February's tower list moves one cell inside its state, adds Katsina, and changes nothing else")
 def _(d):
-    return csv_is_current("tower_reference.csv", g.tower_reference_rows(), "generate_tower_reference.py")
+    before = {r["cell_id"]: r for r in g.tower_reference_rows()}
+    after = {r["cell_id"]: r for r in g.tower_reference_rows(g.TOWER_CHANGES_FROM)}
+    moved = [c for c in before if before[c] != after.get(c)]
+    added = {after[c]["state_name"] for c in after.keys() - before.keys()}
+    ok = moved == ["CELL7257"] and before["CELL7257"]["state_code"] == after["CELL7257"]["state_code"] and added == {"Katsina"}
+    ok &= d.nos["origin_cell_id"].eq("CELL7257").any() and before["CELL7257"]["lga_code"] == "Ikeja"
+    return ok, f"moved {moved}, {len(after) - len(before)} new cells in {added}, {len({r['state_code'] for r in after.values()})} states"
 
 
 @check("B11", "Every CRM state and LGA exists in the tower reference")

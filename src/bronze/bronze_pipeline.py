@@ -186,27 +186,18 @@ def recharge_events_raw():
 # via lit() rather than relying on _metadata being available on a batch
 # spark.read — this avoids depending on runtime-specific behavior that
 # hasn't been independently verified.
-TOWER_PATH = f"{LANDING}/reference/tower_reference.csv"
+TOWER_PATH = f"{LANDING}/reference/towers/"  # one full list per month, all of them kept
 
 @dlt.table(
     name="tower_reference_raw",
-    comment="Static cell tower reference table (cell_id -> LGA/State), used to resolve origin_cell_id/redemption_cell_id in NOS and RVMS. Population-weighted synthetic distribution, not geographically precise — see Constraints Log.",
+    comment="Every monthly cell tower list (cell_id -> LGA/State), used to resolve origin_cell_id/redemption_cell_id in NOS and RVMS. Population-weighted synthetic distribution, not geographically precise — see Constraints Log.",
     table_properties={"quality": "bronze"}
 )
 def tower_reference_raw():
-    return (
-        spark.read
-            .format("csv")
-            .option("header", "true")
-            .load(TOWER_PATH)
-            .withColumn("_source_file", lit(TOWER_PATH))
-            .withColumn("_source_file_name", lit("tower_reference.csv"))
-            .withColumn("_source_file_modification_time", lit(None).cast("timestamp"))
-            .withColumn("_ingested_at", current_timestamp())
-    )
+    return add_source_metadata(spark.read.format("csv").option("header", "true").load(TOWER_PATH))
 
 
-# ── Tariff Reference (static dimension, same pattern as towers) ──────────
+# ── Tariff Reference (static dimension) ──────────
 # Prices unbilled usage in Q1. A missing plan or rate is flagged, not dropped:
 # dropping it would silently price that usage at nothing.
 TARIFF_PATH = f"{LANDING}/reference/tariff_reference.csv"

@@ -48,14 +48,18 @@ def old_id(prefix, number):
     return f"{prefix}-{DAY:%Y%m%d}-{number:06d}"
 
 
-def build():
-    crm = g.build_crm()
+def ordinary_customers(crm, state, count):
+    """Long-standing customers of a state who play no part in any planted fraud."""
     truth = crm["ground_truth"]
     not_ordinary = set(truth["dormant"]) | set(truth["sim_boxes"]) | set(truth["heavy_users"])
-    customers = [s for s in g.current_subscribers(crm["subscribers"])
-                 if s["Status__c"] == "ACTIVE" and s["Home_State_Code__c"] == STATE
-                 and s["Activation_Date__c"] < str(g.START_DATE) and s["MSISDN__c"] not in not_ordinary
-                 and s["Name"] != "SUB000043"][:5]   # SUB000043 becomes a SIM box in February
+    return [s for s in g.current_subscribers(crm["subscribers"])
+            if s["Status__c"] == "ACTIVE" and s["Home_State_Code__c"] == state
+            and s["Activation_Date__c"] < str(g.START_DATE) and s["MSISDN__c"] not in not_ordinary
+            and s["Name"] != "SUB000043"][:count]   # SUB000043 becomes a SIM box in February
+
+
+def build():
+    customers = ordinary_customers(g.build_crm(), STATE, 5)
     cell = next(t["cell_id"] for t in g.tower_reference_rows() if t["state_code"] == STATE)
     rates = {(r["tariff_plan_id"], r["service_type"]): r for r in g.tariff_reference_rows()}
     events, bills, leaked = [], [], 0

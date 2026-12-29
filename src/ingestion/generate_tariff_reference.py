@@ -4,7 +4,7 @@ service, used to price unbilled usage (Q1).
 
 The rows come from generate_all.tariff_reference_rows(), which BRMS billing
 amounts also use, so a rate change can never leave the two out of step.
-Lands in the Volume's reference/ folder, like tower_reference.csv.
+Lands in the Volume's reference/ folder.
 """
 import csv
 import os
