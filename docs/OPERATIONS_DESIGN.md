@@ -13,6 +13,7 @@ GitHub Actions. Today every step is started by hand from a laptop.
 | 02:20 | Databricks job `kaelo_start_nightly` | tell GitHub to start the night, and check that it began |
 | right after | GitHub Actions | make the day's data (this project only), run the four exports, start the Databricks job |
 | after that | Databricks job `kaelo_daily` | Bronze, Silver, Silver checks, Gold, Gold checks |
+| 03:20 | Databricks job `kaelo_start_nightly` | the backup: start the night again. It stops at once if yesterday is already done |
 | 05:00 | Databricks job `kaelo_readiness` | is yesterday in Gold, and is any file held? |
 | 06:00 | | figures due |
 
@@ -22,7 +23,10 @@ By hand, the exports and three layers take about 5 minutes, so there is time to 
 - **Databricks starts the night, not GitHub's timer.** On the first scheduled night, 28 December 2026, nothing had started by 05:00, and
   the check caught it. GitHub's run came at 09:07, at least 4 hours 47 minutes late. Databricks' timer was exact, so it now
   tells GitHub to begin. It holds a GitHub token for that, limited to Actions in this one repo.
-- **GitHub's timer is the backup,** at several times. Each start stops at once if yesterday is already complete in Gold, and repeats a
+- **The backup is a second start from Databricks at 03:20.** A night takes about 8 minutes, so it can still finish before the 05:00
+  check. The first start may run for 50 minutes at most, because Databricks skips a start while the last one is still going.
+- **GitHub's timer is the last resort,** at several times. On 29 December 2026 none of its three night starts had come by 07:40, so
+  it can't protect the 06:00 deadline. Each start stops at once if yesterday is already complete in Gold, and repeats a
   night that failed. A missed CRM snapshot can't be fetched later, which is why there are daytime ones too.
 - **If Silver's checks fail, Gold isn't updated.** Yesterday's figures stay, which is safer than wrong ones.
 - **A held or missing file doesn't stop the run.** Silver leaves it out and Gold marks the day incomplete, so it raises an alert

@@ -2,6 +2,7 @@
 import contextlib
 import io
 import os
+import re
 import sys
 import unittest
 import urllib.error
@@ -57,6 +58,17 @@ class StartNightlyTest(unittest.TestCase):
         self.assertIn("refused the token", error)
         self.assertNotIn("secret-token", error)
         self.assertEqual(len(calls), 1)
+
+    def test_a_second_start_can_still_save_the_night(self):
+        """Databricks skips a start while the last one is still going, and a start needs time before the 05:00 check."""
+        with open(os.path.join(os.path.dirname(__file__), "..", "databricks.yml"), encoding="utf-8") as f:
+            job = f.read().split("        kaelo_start_nightly:\n")[1]
+        minute, hours = re.search(r'quartz_cron_expression: "0 (\d+) ([\d,]+) \* \* \?"', job).groups()
+        starts = [int(hour) * 60 + int(minute) for hour in hours.split(",")]
+        longest = int(re.search(r"timeout_seconds: (\d+)", job)[1]) / 60
+        self.assertGreaterEqual(len(starts), 2)
+        self.assertTrue(all(later - earlier > longest for earlier, later in zip(starts, starts[1:])))
+        self.assertLessEqual(starts[-1], 4 * 60)
 
 
 if __name__ == "__main__":

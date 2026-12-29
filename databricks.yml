@@ -254,9 +254,9 @@ targets:
         kaelo_start_nightly:
           name: kaelo_start_nightly
           max_concurrent_runs: 1
-          timeout_seconds: 3600
+          timeout_seconds: 3000   # less than an hour, or the 03:20 start would be skipped
           schedule:
-            quartz_cron_expression: "0 20 2 * * ?"
+            quartz_cron_expression: "0 20 2,3 * * ?"   # 03:20 is the backup: it stops at once if the night is done
             timezone_id: Africa/Lagos
             pause_status: ${var.schedule_status}
           email_notifications:

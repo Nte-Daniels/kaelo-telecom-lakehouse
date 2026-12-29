@@ -1,7 +1,8 @@
 """
 Starts the nightly run on GitHub, and makes sure that it really began.
 
-Runs in Databricks at 02:20 Lagos time (job kaelo_start_nightly). GitHub's own timer started its first
+Runs in Databricks at 02:20 Lagos time (job kaelo_start_nightly), and again at 03:20 as the backup: that run
+stops at once if the night is already done, and repeats it if not. GitHub's own timer started its first
 night at least 4 hours 47 minutes late, and the figures are due at 06:00. The exports still run on GitHub, so
 the phone number key stays out of Databricks. All this job holds is a GitHub token limited to
 Actions in this one repo, in the secret kaelo/github_actions_token.

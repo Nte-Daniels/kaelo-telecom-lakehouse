@@ -1,13 +1,14 @@
 # The nightly run: collect yesterday from the sources, then start kaelo_daily in production.
 # The exports run here and not in Databricks, so the phone number key never sits next to the hashes.
 #
-# The Databricks job kaelo_start_nightly starts it at 02:20 Lagos time. GitHub's own schedule is only the backup.
+# The Databricks job kaelo_start_nightly starts it at 02:20 Lagos time, and again at 03:20 as the backup.
+# GitHub's own schedule is the last resort.
 # Neither does anything unless the repository variable NIGHTLY_ENABLED is true. That is the on/off switch.
 name: Nightly run
 
 on:
   schedule:
-    # Backup only: GitHub's first scheduled run came at least 4 hours 47 minutes late. Each one stops within a minute if the
+    # Last resort: these come hours late, so don't count on them before 06:00. Each one stops within a minute if the
     # night is already done. Times are UTC; Lagos is UTC+1 all year.
     - cron: "50 1 * * *"      # 02:50 in Lagos. Never on the hour, when GitHub is busiest.
     - cron: "30 2 * * *"      # 03:30
