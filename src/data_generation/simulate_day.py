@@ -10,6 +10,7 @@ Run the days in order. On top of ordinary traffic, some days carry planted cases
   11 February  a dormant SIM of a fraudulent dealer gets a top-up dated 20 January
   12 February  that top-up is reversed, one customer changes plan, and one number passes to a new customer
   13 February  an ordinary SIM in Kano starts working as a SIM box
+  24 February  the three honest business lines get busier, and make over 200 calls a day from then on
 Loading a day twice changes nothing. Afterwards run the exports with --date.
 The nightly run follows KAELO_DAYS_BEHIND, and catches up by itself after a missed night.
 """
@@ -109,6 +110,10 @@ def check(day, d):
         calls_made = int((d.network["msisdn_hash"] == h).sum())
         states = sorted(d.network.loc[d.network["msisdn_hash"] == h, "state_code"].unique())
         results.append((f"{NEW_SIM_BOX} is flagged for the first time", h in flagged, f"{calls_made} calls in {', '.join(states)}"))
+    if day >= g.HEAVY_USERS_BUSIER_FROM:
+        busy = set(signals.index[signals["high_volume"]].get_level_values("msisdn_hash")) - flagged
+        honest = {g.hash_msisdn(m) for m in d.truth["heavy_users"]}
+        results.append(("volume alone would flag honest lines", busy == honest, f"{len(busy)} lines"))
     for name, ok, measured in results:
         print(f"{'PASS' if ok else 'FAIL'}  {name:<34} {measured}")
     calls = d.network[(d.network["event_type"] == "VOICE_CALL") & (d.network["call_direction"] == "MO")]

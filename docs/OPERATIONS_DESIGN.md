@@ -4,7 +4,7 @@ Status: approved on 26 December 2026 and built. The first night started by Datab
 finished at 02:28, and the 05:00 check passed.
 
 The brief asks for a run between 02:00 and 06:00 Lagos time, an immediate alert on failure, and Databricks Asset Bundles with
-GitHub Actions. Today every step is started by hand from a laptop.
+GitHub Actions.
 
 ## The night
 
@@ -113,7 +113,7 @@ company would leave it at 0.
 3. The BRMS drop folder and `KAELO_DAYS_BEHIND` (done)
 4. `kaelo_readiness` and the alerts, each tested by a failure (done: late figures, a failed check, three held files, and
    a day whose only billing file was held, which showed as pending and not as lost revenue)
-5. Tests on every push: `tests.yml`, which needs no passwords. The one test that logs in to Databricks is in `tests/databricks`
+5. Tests on every push: `tests.yml`, which needs no passwords. The tests that log in to Databricks are in `tests/databricks` and run before every deploy
    (done: a branch broken on purpose failed on GitHub and sent its email)
 6. Production: create, load 46 days, compare every table with dev (done: all 22 Silver and Gold tables identical, 1,623,286 rows)
 7. The nightly schedule. Three nights are replayed one after another by hand, then one real night proves that it starts by itself

@@ -18,6 +18,7 @@ import csv
 import logging
 import os
 import sys
+from types import SimpleNamespace
 
 import pandas as pd
 
@@ -172,9 +173,9 @@ def voice_days(d):
     keys = ["msisdn_hash", "event_date"]
     gap = (v["start"] - v.groupby(keys)["end"].shift()).dt.total_seconds()
     v["clustered"] = gap.between(0, 60)
-    day = v.groupby(keys).agg(calls=("start", "size"), incoming=("incoming", "mean"),
+    day = v.groupby(keys).agg(calls=("start", "size"), made=("incoming", lambda i: int((~i).sum())), incoming=("incoming", "mean"),
                               clustered=("clustered", "mean"), hours=("hour", "nunique"))
-    day["high_volume"] = day["calls"] > 200
+    day["high_volume"] = day["made"] > 200
     day["all_four"] = (day["high_volume"] & (day["incoming"] < 0.05)
                        & (day["clustered"] >= 0.8) & (day["hours"] > 20))
     return day
@@ -192,11 +193,21 @@ def true_heavy_users(d):
     return {g.hash_msisdn(m) for m in d.truth["heavy_users"]}
 
 
-@check("B5/B6", "Volume alone (>200 calls) also flags the heavy users")
+@check("B5/B6", "Volume alone (>200 calls made) finds the 5 SIM boxes")
 def _(d):
-    found, boxes, heavy = sims(voice_days(d), "high_volume"), true_sim_boxes(d), true_heavy_users(d)
-    ok = 2 <= len(heavy) <= 3 and not heavy & boxes and found == boxes | heavy
-    return ok, f"{len(found)} flagged: {len(found & boxes)} SIM boxes, {len(found & heavy)} of {len(heavy)} heavy users"
+    found, boxes = sims(voice_days(d), "high_volume"), true_sim_boxes(d)
+    return found == boxes, f"{len(found)} flagged, {len(found & boxes)} of {len(boxes)} SIM boxes"
+
+
+@check("B5/B6", "Busier heavy users: volume alone flags them, all four don't")
+def _(d):
+    rng, first = g.stage_rng("busier_check"), g.HEAVY_USERS_BUSIER_FROM
+    calls = [(f"line {n}", str(day), *call) for n in range(100) for day in [first + pd.Timedelta(days=n)]
+             for call in g.heavy_user_day(rng, day)]
+    day = voice_days(SimpleNamespace(nos=pd.DataFrame(calls, columns=[
+        "msisdn_hash", "event_date", "event_type", "call_direction", "event_start_ts", "duration_seconds"])))
+    ok = day["high_volume"].all() and not day["all_four"].any()
+    return ok, f"{int(day['high_volume'].sum())} of {len(day)} days over 200, at least {day['made'].min()} made, {int(day['all_four'].sum())} flagged"
 
 
 @check("B5/B6", "All four signals flag exactly the 5 SIM boxes, every day")
@@ -215,7 +226,7 @@ def _(d):
     v = d.nos[d.nos["msisdn_hash"].isin(heavy) & (d.nos["event_type"] == "VOICE_CALL")]
     hours = pd.to_datetime(v["event_start_ts"]).dt.hour
     mt = (v["call_direction"] == "MT").mean()
-    ok = segments == {"ENTERPRISE"} and 0.35 <= mt <= 0.45 and hours.between(7, 19).all() and day["high_volume"].all()
+    ok = segments == {"ENTERPRISE"} and 0.35 <= mt <= 0.45 and hours.between(7, 19).all() and (day["calls"] > 200).all()
     return ok, f"{mt:.1%} MT, hours {hours.min()}-{hours.max()}, min {day['calls'].min()} calls/day"
 
 

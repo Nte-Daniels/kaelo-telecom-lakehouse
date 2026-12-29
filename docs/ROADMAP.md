@@ -54,7 +54,7 @@ Lakeflow is built to take in files and keep history. dbt is built for SQL rules,
 
 **Why.** An active SIM box costs about ₦9,400 a day, and today it is reported the next morning.
 
-**Streaming alone wouldn't fix that.** The current rule needs more than 200 calls and more than 20 active hours in one day. The planted
+**Streaming alone wouldn't fix that.** The current rule needs more than 200 calls made and more than 20 active hours in one day. The planted
 boxes make 220 to 280 calls a day, so they can't meet it before hour 21, however fast the data arrives. The gain has to come from a
 second, earlier rule:
 
@@ -97,7 +97,7 @@ rest at night. A model can weigh many weak signals together.
 score perfectly and learn nothing new.
 
 **Steps**
-1. **Harder fraud.** Plant boxes that rotate SIMs, stay under 200 calls, fake incoming calls or keep office hours. Measure how many the rules miss. That gap is what the model has to close.
+1. **Harder fraud.** Plant boxes that rotate SIMs, stay under 200 outgoing calls, fake incoming calls or keep office hours. Measure how many the rules miss. That gap is what the model has to close.
 2. **Decisions as labels.** Give investigators a small table to record the result of each case: fraud, honest or unclear. With real data, this matters more than the choice of model.
 3. **Features** built from Silver, per SIM and day: call spacing, number of different people called, share of repeat contacts, movement between cells, share of incoming calls, and how all of it compares with the SIM's own past.
 4. **A simple model first:** gradient-boosted trees, tracked in MLflow and registered in Unity Catalog. Train on earlier days and test on later ones, with every SIM of a fraud group on the same side of the split.

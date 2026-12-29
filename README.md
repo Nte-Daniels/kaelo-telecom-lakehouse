@@ -43,7 +43,7 @@ Most of the work was in the cases where a simple query gives a confident wrong a
 |---|---|---|
 | Match every network event to a bill | 33.6% looks unbilled, because incoming calls are never charged | Matches only outgoing usage: 8.0% |
 | Join usage to customers on phone number | Old duplicate records add 13,683 rows | Resolves duplicates first, then checks that no event appears twice |
-| Flag SIMs with over 200 calls a day | Catches 5 SIM boxes and 3 honest business lines | Needs all four signals: volume, few incoming calls, back-to-back dialling, active around the clock |
+| Flag SIMs with over 200 calls a day, incoming ones included | Catches 5 SIM boxes and 3 honest business lines | Counts only calls made, and needs all four signals: volume, few incoming calls, back-to-back dialling, active around the clock |
 | Price past usage on today's plan | A plan change rewrites history | Uses the plan, the customer and the cell location of that day |
 | Judge every SIM a dealer sold | New SIMs look unused | Waits 30 full days. 70 of 500 SIMs aren't judged yet, and one left for another network unused |
 | Treat a missing bill as lost money | One late billing file looks like a day of leakage | Marks those events as pending until the file arrives |
@@ -63,7 +63,7 @@ Most of the work was in the cases where a simple query gives a confident wrong a
 
 ## Why the figures can be trusted
 
-- **84 checks run every night,** 52 on Silver and 32 on Gold. Many work the answer out again straight from Bronze, by a different route. If a Silver check fails, Gold keeps yesterday's figures.
+- **85 checks run every night,** 53 on Silver and 32 on Gold. Many work the answer out again straight from Bronze, by a different route. If a Silver check fails, Gold keeps yesterday's figures.
 - **Partial data can't pass as good news.** A damaged file is held, a customer or dealer list that shrinks by more than 10% waits for a person, and Gold marks the day incomplete.
 - **Every figure can be traced.** Unity Catalog records column lineage from Gold back to Bronze, and rows keep the name of their source file.
 - **Each team sees only its own data.** Permissions, column masks and a row filter live [in code](src/governance/access.py). Every deployment signs in as each role and tests what it can see and what it is refused.
@@ -143,7 +143,7 @@ The reasons, and what a company would do instead, are in the [constraints log](d
 | [`src/dashboards`](src/dashboards) | The three dashboards, and a check of their figures |
 | [`src/data_generation`](src/data_generation) | The synthetic network and its planted fraud |
 | [`databricks.yml`](databricks.yml), [`.github/workflows`](.github/workflows) | Pipelines and jobs as code, tests, nightly run and deployment |
-| [`tests`](tests) | Offline tests, and two that run on Databricks |
+| [`tests`](tests) | Offline tests, and three that run on Databricks. One tries every fraud limit just under, exactly on and just over |
 
 **Design documents:** [Silver](docs/SILVER_DESIGN.md) · [Gold](docs/GOLD_DESIGN.md) · [Operations](docs/OPERATIONS_DESIGN.md) · [Access](docs/ACCESS_DESIGN.md) · [Dashboards](docs/DASHBOARD_DESIGN.md) · [Constraints](docs/CONSTRAINTS_LOG.md) · [Roadmap](docs/ROADMAP.md)
 

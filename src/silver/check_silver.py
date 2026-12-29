@@ -220,6 +220,9 @@ CHECKS = [
      f"""SELECT count(*) = count(DISTINCT msisdn_hash, event_date),
          sum(call_count) = (SELECT count(*) FROM {NOS} WHERE event_type = 'VOICE_CALL')
          FROM {S}.sim_daily_activity""", ["true", "true"]),
+    ("Q2: SIM-days called high volume are those with over 200 calls made in Bronze",
+     f"""SELECT (SELECT count_if(is_high_volume) FROM {S}.sim_daily_activity), (SELECT count(*) FROM (SELECT 1 FROM {NOS}
+         WHERE event_type = 'VOICE_CALL' AND call_direction = 'MO' GROUP BY msisdn_hash, event_date HAVING count(*) > 200))""", EQUAL),
     ("Q2: the SIMs flagged each day are the planted SIM boxes, every complete day",
      f"""SELECT count_if(is_suspected_sim_box), count_if(is_suspected_sim_box AND planted), count_if(planted)
          FROM {S}.sim_daily_activity LEFT JOIN (SELECT msisdn_hash, to_date(event_date) AS event_date,
@@ -298,10 +301,10 @@ BASELINE = [
     ("Q1 unbilled events and leakage",
      f"""SELECT count(*), sum(expected_amount_ngn) FROM {S}.billing_reconciliation WHERE status = 'UNBILLED' AND {UNTIL}""",
      ["28523", "1851427.77"]),
-    ("Q2 SIMs over 200 calls, SIM boxes, days flagged, impact",
+    ("Q2 SIMs that made over 200 calls, SIM boxes, days flagged, impact",
      f"""SELECT count(DISTINCT CASE WHEN is_high_volume THEN msisdn_hash END),
          count(DISTINCT CASE WHEN is_suspected_sim_box THEN msisdn_hash END), count_if(is_suspected_sim_box),
-         sum(revenue_impact_ngn) FROM {S}.sim_daily_activity WHERE {UNTIL}""", ["8", "5", "205", "1920602.60"]),
+         sum(revenue_impact_ngn) FROM {S}.sim_daily_activity WHERE {UNTIL}""", ["5", "5", "205", "1920602.60"]),
     ("Q3 judged SIMs, dormant SIMs, flagged dealers, exposure within 1 naira of 49,853",
      f"""SELECT sum(judged), sum(dormant), count_if(dormant / judged > 0.30),
          abs(sum(exposure) FILTER (WHERE dormant / judged > 0.30) - 49853) <= 1

@@ -53,7 +53,10 @@ BILLING_PER_DAY   = 20_000
 
 # SIM Box fraud injection
 SIM_BOX_COUNT     = 5
-HEAVY_USER_COUNT  = 3      # legitimate enterprise lines that also exceed 200 calls/day
+HEAVY_USER_COUNT  = 3      # legitimate enterprise lines, busy all day but no SIM box
+# From this day they also make over 200 calls themselves, so volume alone would catch them. Before it they had
+# over 200 calls only with the incoming ones counted. Earlier days are already loaded, so they stay as they were.
+HEAVY_USERS_BUSIER_FROM = date(2026, 2, 24)
 ON_NET_SHARE      = 0.40   # share of calls/SMS whose other party is also a Kaelo subscriber
 UNBILLED_RATE     = 0.08   # 8% of billable (MO) events have no billing record
 
@@ -242,10 +245,12 @@ def sim_box_day(rng: random.Random, day: date) -> list[tuple]:
 
 def heavy_user_day(rng: random.Random, day: date) -> list[tuple]:
     """A legitimate enterprise line: SIM box volume, but two-way, daytime and not in bursts."""
-    count = rng.randint(210, 250)
+    busier = day >= HEAVY_USERS_BUSIER_FROM
+    count = rng.randint(350, 400) if busier else rng.randint(210, 250)  # 40% of them incoming
+    longest = 120 if busier else 300  # so that many calls still fit in the day
     opening = datetime(day.year, day.month, day.day, 7)
     return [
-        ("VOICE_CALL", direction, opening + timedelta(seconds=rng.randint(0, 13 * 3600 - 1)), rng.randint(30, 300))
+        ("VOICE_CALL", direction, opening + timedelta(seconds=rng.randint(0, 13 * 3600 - 1)), rng.randint(30, longest))
         for direction in with_directions(rng, count, 0.40)
     ]
 

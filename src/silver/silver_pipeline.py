@@ -614,15 +614,18 @@ def billing_reconciliation():
 
 
 # ── Q2: SIM Daily Activity ───────────────────────────────────────────────────
-# Thresholds from the brief. Each signal has its own column, so an analyst can
-# see why a SIM was flagged. All four must hold: volume alone also flags
-# legitimate heavy callers.
-MAX_CALLS_PER_DAY = 200
+# Each signal has its own column, so an analyst can see why a SIM was flagged. All
+# four must hold: volume alone also flags legitimate heavy callers.
+# tests/databricks/test_fraud_limits.py tries every limit just under, on and just over.
+# From the brief:
+MAX_OUTGOING_CALLS_PER_DAY = 200  # calls made. Incoming calls have their own signal
 MIN_INCOMING_SHARE = 0.05
+MAX_ACTIVE_HOURS = 20
+LOSS_PER_MINUTE_NGN = 50 - 8      # international rate minus the local rate, both as the brief names them
+# Ours, because the brief gives no numbers for "tight". The gap is wide: SIM boxes
+# have about 90% of their calls back to back, busy ordinary lines under 20%.
 MAX_GAP_SECONDS = 60
 MIN_CLUSTERED_SHARE = 0.80
-MAX_ACTIVE_HOURS = 20
-LOSS_PER_MINUTE_NGN = 50 - 8  # international rate minus the local rate actually paid
 
 
 @dp.materialized_view(
@@ -657,7 +660,7 @@ def sim_daily_activity():
             .withColumn("main_state_code", expr("main_place.state_code"))
             .withColumn("main_lga", expr("main_place.lga"))
             .drop("main_place")
-            .withColumn("is_high_volume", expr(f"call_count > {MAX_CALLS_PER_DAY}"))
+            .withColumn("is_high_volume", expr(f"outgoing_call_count > {MAX_OUTGOING_CALLS_PER_DAY}"))
             .withColumn("is_low_incoming", expr(f"incoming_share < {MIN_INCOMING_SHARE}"))
             .withColumn("is_clustered", expr(f"clustered_share >= {MIN_CLUSTERED_SHARE}"))
             .withColumn("is_always_on", expr(f"active_hours > {MAX_ACTIVE_HOURS}"))

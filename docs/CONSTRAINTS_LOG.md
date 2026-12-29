@@ -37,10 +37,10 @@
 **Resolution:** Moved to a new org on 22 December 2026. `src/setup_salesforce.py` now creates the objects, fields and permissions, so a lost org can be rebuilt from the repo. The login app is still created by hand.
 **Production difference:** Paid orgs don't expire from inactivity, but keeping the setup in code is standard practice there too.
 
-## Constraint 7: 44 Days of History Instead of 3 Years
-**Issue:** The brief offers 3 years of history for backfill. We hold 44 days (1 January to 13 February 2026).
-**Category:** Infrastructure-tier constraint. Neon uses about 215MB for 44 days, about 5MB a day, so 3 years would need roughly 5GB against the 512MB limit, even at our reduced daily volume.
-**What we can't show:** pre-2024 session IDs in real volume, seasonal patterns, year-on-year comparison, and whether the load fits the 4-hour window at full size. The 30-day rolling figures have only 15 full windows.
+## Constraint 7: Weeks of History Instead of 3 Years
+**Issue:** The brief offers 3 years of history for backfill. We hold 51 days (1 January to 20 February 2026, on 29 December), and every night adds one.
+**Category:** Infrastructure-tier constraint. Neon used about 215MB for the first 44 days, about 5MB a day, so 3 years would need roughly 5GB against the 512MB limit, even at our reduced daily volume.
+**What we can't show:** pre-2024 session IDs in real volume, seasonal patterns, year-on-year comparison, and whether the load fits the 4-hour window at full size. The 30-day rolling figures have only 22 full windows so far.
 **Resolution:** Keep the short history, and plant small test cases for what a longer one would contain: old session IDs (`add_old_session_ids.py`) and a cell that moved (February's tower list).
 **Production difference:** The backfill would run separately from the daily load, month by month, so it can be restarted and doesn't use up the 02:00–06:00 window. The exports already accept a date range (`--backfill-start`, `--backfill-end`).
 
@@ -76,6 +76,19 @@
 **Effect on the answers:** None that we know of. Unbilled usage needs calls, data and SMS with their bills. SIM boxes need calls. Dormancy counts calls made, SMS sent and data used, not top-ups.
 **Tax lines** are the exception we did cover: Silver leaves them out of the comparison between usage and bills, because they are not a charge for usage.
 **Production difference:** They would land in Bronze with everything else and stay there until a question needs them.
+
+## Constraint 13: Changed Top-ups Are Sent as Whole Days
+**Issue:** The brief describes the voucher system's feed as changed records only. Our export finds the days that hold a change and sends each of those days again in full.
+**Category:** Deliberate choice.
+**Why:** A whole day has a record count that the manifest can prove, and a newer file simply replaces the older one. A file of loose changes would need every earlier file to be present and in order.
+**Effect on the answers:** None. Silver keeps the newest state of each top-up, reversals included.
+**Production difference:** With a real change feed, Bronze would keep every change and Silver would apply them in order.
+
+## Constraint 14: The Nightly Run Also Writes to the Sources
+**Issue:** The platform should only read its sources. Its exports do, but no live network is behind this project, so the nightly run first adds yesterday's made-up day to Neon and the billing folder (`simulate_day.py`). The same Neon login is used for both.
+**Category:** Synthetic data choice.
+**Effect on the answers:** None. The pipelines never write to a source.
+**Production difference:** There is no simulator, and the exports sign in with an account that can only read.
 
 ---
 

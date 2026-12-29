@@ -156,9 +156,9 @@ Voice calls only. One column per signal, plus a combined flag, so an analyst can
 
 | Signal | Threshold |
 |---|---|
-| Volume | more than 200 calls |
+| Volume | more than 200 calls made. Incoming calls don't count |
 | Incoming share | under 5% |
-| Clustering | at least 80% of calls start within 60 seconds of the previous one ending |
+| Clustering | at least 80% of calls start within 60 seconds of the previous one ending. The brief gives no numbers here, so these are ours |
 | Active hours | more than 20 different hours |
 
 `main_state_code` and `main_lga` are where the SIM made most of its outgoing calls that day.
@@ -167,7 +167,12 @@ Rows are per hashed number, not per subscriber: SIMs missing from CRM would othe
 Clustering is measured within each day.
 
 Impact = outgoing (MO) minutes × (₦50 − ₦8). Both rates are per minute in the brief, and calls are charged by the second,
-as in Q1. Incoming calls aren't bypassed traffic.
+as in Q1. Incoming calls aren't bypassed traffic. The ₦8 is the brief's figure. Our price list charges these SIMs ₦9 to ₦12, which would make
+the loss about 5% smaller.
+
+`tests/databricks/test_fraud_limits.py` runs the real functions with every limit just under, exactly on and just over, for Q2 and Q3.
+Until 29 December 2026 the volume signal wrongly counted incoming calls too. No flag or figure changed when it was corrected, because
+the planted cases sit far from the limits, which is also why no check had noticed.
 
 ### Q3: `sim_dormancy`
 - `is_judgeable`: all 24 NOS hours were accepted for every day from activation to 30 days after it, and the subscriber is known.
@@ -199,7 +204,7 @@ From `validate_generator.py` on the data up to 10 February. Matching them proves
 | Billable events | 355,434 |
 | Unbilled events | 28,523 (8.02%) |
 | Q1 leakage | ₦1,851,427 |
-| SIMs over 200 calls / flagged as SIM boxes | 8 / 5, on all 41 days |
+| SIMs that made over 200 calls / flagged as SIM boxes | 5 / 5, on all 41 days |
 | Q2 impact | ₦1,920,602.60 (49,922 outgoing calls) |
 | Judgeable activations | 400 of 500 |
 | Dealers flagged / commission exposure | 15 / ₦49,853 |
