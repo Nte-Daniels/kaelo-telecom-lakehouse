@@ -695,32 +695,51 @@ def get_salesforce_jwt_token():
     return token_data["access_token"], token_data["instance_url"]
 
 
-def push_to_salesforce(subscribers: list, dealers: list, activations: list, port_events: list):
-    log.info("Connecting to Salesforce via JWT Bearer Flow...")
+def same_value(generated, stored) -> bool:
+    """Salesforce returns numbers as decimals and times as 2026-01-02T10:00:00.000+0000."""
+    if generated is None or stored is None:
+        return generated is stored
+    if isinstance(generated, (int, float)):
+        return float(generated) == float(stored)
+    if str(stored)[10:11] == "T":
+        return str(generated)[:19] == str(stored)[:19]
+    return str(generated) == str(stored)
+
+
+def load_object(sf, obj_name: str, records: list, overwrite: bool = False, dry_run: bool = False) -> int:
+    """Add the records that Salesforce lacks, matched on Name. Returns how many failed.
+
+    Records that differ are only reported: they are usually later changes made on purpose
+    (dealer terms, plans, numbers that left), and overwriting them would undo that history.
+    """
+    fields = [f for f in records[0] if f != "Name"]
+    stored = {r["Name"]: r for r in sf.query_all(f"SELECT Id, Name, {', '.join(fields)} FROM {obj_name}")["records"]}
+    new = [r for r in records if r["Name"] not in stored]
+    changed = [r for r in records if r["Name"] in stored
+               and not all(same_value(r[f], stored[r["Name"]][f]) for f in fields)]
+    log.info(f"{obj_name}: {len(new)} to add, {len(changed)} differ{' and will be overwritten' if overwrite else ', left as they are'}")
+    if dry_run:
+        return 0
+    failed = []
+    bulk = getattr(sf.bulk, obj_name)
+    updates = [{**r, "Id": stored[r["Name"]]["Id"]} for r in changed] if overwrite else []
+    for action, batch in ((bulk.insert, new), (bulk.update, updates)):
+        for i in range(0, len(batch), 200):  # Salesforce bulk limit per call
+            failed += [r for r in action(batch[i:i + 200]) if not r.get("success")]
+    if failed:
+        log.error(f"{obj_name}: {len(failed)} failed. First error: {failed[0].get('errors')}")
+    return len(failed)
+
+
+def push_to_salesforce(crm: dict, overwrite: bool = False, dry_run: bool = False):
+    """Safe to repeat: a load that stopped halfway carries on where it was."""
     access_token, instance_url = get_salesforce_jwt_token()
     sf = Salesforce(instance_url=instance_url, session_id=access_token)
-    log.info("Connected to Salesforce")
-
-    # Push in batches of 200 (Salesforce bulk limit per call)
-    def bulk_insert(records: list, obj_name: str):
-        batch_size = 200
-        total = len(records)
-        inserted = 0
-        for i in range(0, total, batch_size):
-            batch = records[i:i + batch_size]
-            result = getattr(sf.bulk, obj_name).insert(batch)
-            batch_success = len([r for r in result if r.get("success")])
-            inserted += batch_success
-            if batch_success < len(batch):
-                failed = [r for r in result if not r.get("success")]
-                log.warning(f"{obj_name}: {len(failed)} failures in this batch — first error: {failed[0].get('errors')}")
-            log.info(f"{obj_name}: {inserted}/{total} inserted")
-        log.info(f"✅ {obj_name}: {inserted} records loaded")
-
-    bulk_insert(dealers,     "NC_Dealer__c")
-    bulk_insert(subscribers, "NC_Subscriber__c")
-    bulk_insert(activations, "NC_SIM_Activation__c")
-    bulk_insert(port_events, "NC_Port_Event__c")
+    failed = sum(load_object(sf, obj_name, crm[key], overwrite, dry_run) for key, obj_name in (
+        ("dealers", "NC_Dealer__c"), ("subscribers", "NC_Subscriber__c"),
+        ("activations", "NC_SIM_Activation__c"), ("port_events", "NC_Port_Event__c")))
+    if failed:
+        raise RuntimeError(f"{failed} CRM records were not loaded. Fix the error above and run it again")
 
 
 # ── 8. Push to Neon PostgreSQL ────────────────────────────────────────────────
@@ -883,7 +902,7 @@ if __name__ == "__main__":
     data = build_all()
 
     # Load to sources
-    push_to_salesforce(data["subscribers"], data["dealers"], data["activations"], data["port_events"])
+    push_to_salesforce(data)
     push_to_neon(data["network_events"], data["recharge_events"])
     write_billing_files(data["billing_records"])
 

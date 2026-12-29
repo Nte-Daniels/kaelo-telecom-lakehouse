@@ -1,14 +1,12 @@
 """
-Regenerates and re-pushes only the CRM data (subscribers, dealers,
-activations) to Salesforce — skips network events, recharge events, and
-billing generation entirely, since those are unaffected by the
-LGA_Code__c truncation fix and take significantly longer to generate.
+Loads only the CRM data into Salesforce, without the network, recharge and billing data.
 
-Run this after:
-  1. Widening LGA_Code__c / Home_LGA_Code__c fields in Salesforce
-  2. Removing the lga[:10] truncation in generate_all.py
-  3. Cleaning existing CRM data via cleanup_sf.py
+  python src/regenerate_crm_only.py               show what would be added and what differs, change nothing
+  python src/regenerate_crm_only.py --load        add the missing records
+  python src/regenerate_crm_only.py --overwrite   also reset records that differ. This undoes later changes such as
+                                                  dealer terms and plans, and the next nightly run would record that as history
 """
+import argparse
 import os
 import sys
 
@@ -16,8 +14,10 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "data_generation"))
 from generate_all import build_crm, push_to_salesforce
 
 if __name__ == "__main__":
-    crm = build_crm()
-
-    push_to_salesforce(crm["subscribers"], crm["dealers"], crm["activations"], crm["port_events"])
-
-    print("CRM-only regeneration and push complete.")
+    parser = argparse.ArgumentParser(description="Load the CRM data into Salesforce")
+    parser.add_argument("--load", action="store_true")
+    parser.add_argument("--overwrite", action="store_true")
+    args = parser.parse_args()
+    if args.overwrite and input("Reset every CRM record that differs? Production reads this CRM. Type 'overwrite' to continue: ") != "overwrite":
+        sys.exit("Nothing changed")
+    push_to_salesforce(build_crm(), overwrite=args.overwrite, dry_run=not (args.load or args.overwrite))

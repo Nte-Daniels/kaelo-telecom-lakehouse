@@ -26,9 +26,10 @@
 
 ## Constraint 5: Fixed Random Seed Causes Cross-Run Record Collisions
 **Issue:** `Faker.seed(42)` / `random.seed(42)` make every run generate identical records in the same order. Leftover data from a partial/failed prior run collides (`DUPLICATE_VALUE` on `MSISDN__c`) with the start of any subsequent run, since the first N generated subscribers are always identical.
-**Category:** Genuine code/process gap — not infrastructure, and not yet fully resolved.
-**Current workaround:** Fully clean Salesforce objects (`cleanup_sf.py`) before every rerun.
-**Still open:** `bulk_insert()` has no upsert/dedup protection (unlike Neon's `ON CONFLICT DO NOTHING`). Planned fix: convert to `upsert()` keyed on `Name` (already a natural unique key: `SUB000001`, `DLR0001`, `ACT0000001`) so reruns become safe without manual cleanup.
+**Category:** Genuine code/process gap, not infrastructure. Fixed on 29 December 2026.
+**Resolution:** The loader matches on `Name` (`SUB000001`, `DLR0001`, `ACT0000001`) and adds only what Salesforce lacks, so a load that stopped halfway can simply be run again.
+**Why not a plain upsert:** Salesforce also holds later changes made on purpose, such as new dealer terms and a changed plan. An upsert would put the old values back, and the next nightly snapshot would record that as history. Records that differ are reported, and reset only with `--overwrite` and a typed confirmation.
+**Production difference:** None in the CRM itself: Phase 1 only reads it.
 
 ## Constraint 6: Salesforce Developer Org Expires When Idle
 **Issue:** On 21 December 2026 the org stopped responding ("Stay Tuned... We are setting things up", HTTP 420) and logins were rejected. Last known use was the CRM export on 31 August. Most likely it expired: Salesforce's signup page says developer orgs may be terminated after 45 days of inactivity. Salesforce has not confirmed this for our org.
@@ -40,7 +41,7 @@
 **Issue:** The brief offers 3 years of history for backfill. We hold 44 days (1 January to 13 February 2026).
 **Category:** Infrastructure-tier constraint. Neon uses about 215MB for 44 days, about 5MB a day, so 3 years would need roughly 5GB against the 512MB limit, even at our reduced daily volume.
 **What we can't show:** pre-2024 session IDs in real volume, seasonal patterns, year-on-year comparison, and whether the load fits the 4-hour window at full size. The 30-day rolling figures have only 15 full windows.
-**Resolution:** Keep the short history, and plant small test cases for what a longer one would contain (E3).
+**Resolution:** Keep the short history, and plant small test cases for what a longer one would contain: old session IDs (`add_old_session_ids.py`) and a cell that moved (February's tower list).
 **Production difference:** The backfill would run separately from the daily load, month by month, so it can be restarted and doesn't use up the 02:00–06:00 window. The exports already accept a date range (`--backfill-start`, `--backfill-end`).
 
 ## Constraint 8: Production Runs With an Administrator's Rights
@@ -55,6 +56,26 @@
 **Category:** Infrastructure-tier constraint.
 **Resolution:** The masks and the row filter check the group. `src/governance/access.py` gives the table permissions to each member of it, and takes them away from anyone who leaves the next time it runs.
 **Production difference:** Permissions go to account-level groups from the staff directory, so joining or leaving a team takes effect without running anything.
+
+## Constraint 10: 119 of 774 LGAs
+**Issue:** The brief gives 774 LGAs. Our tower list covers all 36 states and Abuja, but only 119 LGAs. Outside Lagos, Abuja, Kano, Rivers and Katsina, the names are stand-ins such as "North LGA".
+**Category:** Synthetic data choice, not an infrastructure limit. With 1,000 customers, 774 LGAs would leave about one customer in each, and no LGA could be compared with another.
+**Effect:** None on the logic. Every join uses state and LGA, and the lists can grow without a code change.
+**Production difference:** The network team's own monthly list would be loaded as it is.
+
+## Constraint 11: Network Files Are JSON, Not CSV
+**Issue:** The brief describes hourly Ericsson CSV files over SFTP. Ours are hourly JSON Lines files, exported from a Postgres table that stands in for the network system.
+**Category:** Deliberate choice.
+**Why:** The export is ours, and JSON keeps an empty value apart from an empty text, which CSV doesn't. Switching would also mean landing every hour again, for no change in any figure.
+**What stays the same:** one file per hour, a manifest with record counts, and late or corrected files. CSV is covered elsewhere: the billing files are pipe-delimited text and the tower lists are CSV.
+**Production difference:** Bronze would read the real files with `cloudFiles.format = csv` and a fixed schema. Nothing after Bronze would change.
+
+## Constraint 12: Record Types We Leave Out
+**Issue:** The brief's sources also contain records that we don't generate: handovers, network quality measurements and tower events (NOS), voucher generation and mobile money top-ups (RVMS), and revenue recognition entries (BRMS).
+**Category:** Scope choice. None of them is needed for the three Phase 1 questions.
+**Effect on the answers:** None that we know of. Unbilled usage needs calls, data and SMS with their bills. SIM boxes need calls. Dormancy counts calls made, SMS sent and data used, not top-ups.
+**Tax lines** are the exception we did cover: Silver leaves them out of the comparison between usage and bills, because they are not a charge for usage.
+**Production difference:** They would land in Bronze with everything else and stay there until a question needs them.
 
 ---
 
