@@ -16,11 +16,12 @@ Anything not listed is refused.
 | `kaelo_finance` | CFO | Gold totals: `leakage_daily`, `unbilled_usage`, `unbilled_segments`, `sim_box_daily`, `dealer_risk` |
 | `kaelo_fraud` | Head of Network Ops | `sim_box_candidates`, `sim_box_daily`, and the SIM box rows of `leakage_daily` |
 | `kaelo_distribution` | Head of Distribution | `dealer_risk`, `dormant_sims`, and the dealer rows of `leakage_daily` |
-| `kaelo_audit` | Internal Audit, Compliance | all of Gold and Silver, so any figure can be traced, without phone number hashes |
+| `kaelo_audit` | Internal Audit, Compliance | all of Gold, Silver and Bronze, so any figure can be traced to the record it came from, without phone number hashes |
 | engineering | Data Engineering | everything |
 
 - **Finance gets no list of single customers.** It needs the amounts, not who they are.
-- **Nobody outside engineering reads Bronze** or the landing files.
+- **Only audit reads Bronze besides engineering**, since 29 December 2026: the brief wants every figure traceable to its source record. The same
+  masks apply there. Nobody outside engineering opens the landing files, which hold the hashes unmasked.
 
 ## How
 **Permissions** decide which tables a role can open. Two rules work inside a table:
@@ -28,9 +29,10 @@ Anything not listed is refused.
 - **Row filter on `gold.leakage_daily`**, the one table that three teams share. Finance and audit see all three questions, fraud and
   distribution only their own.
 - **Column masks**
-  - `msisdn_hash` and `destination_msisdn_hash` in Silver: only engineering and the pipelines see them. A hash still follows one
+  - `msisdn_hash` and `destination_msisdn_hash` in Bronze and Silver, and `_rescued_data` in Bronze (whatever a file had that we didn't
+    expect, so possibly a number): only engineering and the pipelines see them. A hash still follows one
     person through every table, so audit gets a masked value.
-  - `dealer_name` in Silver: engineering and audit.
+  - The dealer name in Bronze and Silver: engineering and audit.
   - `subscriber_id` in `gold.dormant_sims`: audit only. Distribution acts on the dealer and the activation, not the customer.
     Fraud does see it in `sim_box_candidates`, because blocking a SIM starts from it.
 
@@ -143,6 +145,13 @@ removing a mask or the filter, giving itself more, making a table or function, a
 decides what it runs. Tested on a throwaway job: an identity that could manage only that job changed its code and ran it as an
 administrator. So the deploy button keeps the full token until production runs as an identity with few rights of its own
 (Constraint 8). The nightly run no longer needs that token.
+
+## What opening Bronze to audit did
+- 13 more masks, in 7 of the 10 Bronze tables. `access.py` now also stops if a raw phone number column ever returns to Bronze.
+- **Older versions:** Databricks refuses them on a table with a mask, by number, by time, as a clone or as a restore. The role check tries it.
+- **The change feed** isn't refused, but its rows come out masked too. Dev's Bronze still has versions from before 26 December 2026 with raw
+  numbers. Those were refused as well, only because their columns differ from today's, which isn't a protection to rely on. Until they are
+  cleaned up, no person should get the audit role in dev. Production never held a raw number.
 
 ## Limits
 - **Groups only half work.** This workspace has only workspace-level groups, and Unity Catalog gives permissions only to account-level

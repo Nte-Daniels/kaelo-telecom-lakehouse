@@ -51,6 +51,22 @@ class AccessTest(unittest.TestCase):
             f"ALTER MATERIALIZED VIEW kaelo_dev.gold.dormant_sims ALTER COLUMN msisdn_hash SET MASK {G}.mask_number",
             "ALTER MATERIALIZED VIEW kaelo_dev.gold.dormant_sims ALTER COLUMN msisdn_hash SET TAGS ('personal_data' = 'pseudonym')"])
 
+    def test_bronze_is_masked_before_audit_may_open_it(self):
+        found = matching()
+        found["tables"]["bronze.crm_subscribers_raw"] = "STREAMING_TABLE"
+        found["columns"] |= {("bronze.crm_subscribers_raw", c) for c in ("msisdn_hash", "_rescued_data", "Name")}
+        needed = self.needed(found)
+        masks = [i for i, s in enumerate(needed) if "SET MASK" in s]
+        self.assertEqual(len(masks), 2)
+        self.assertLess(max(masks), needed.index(f"GRANT SELECT ON TABLE kaelo_dev.bronze.crm_subscribers_raw TO `{AUDITOR}`"))
+        self.assertFalse(any(FRAUD_LEAD in s for s in needed))
+
+    def test_a_raw_phone_number_coming_back_in_bronze_stops_everything(self):
+        found = matching()
+        found["tables"]["bronze.crm_subscribers_raw"] = "STREAMING_TABLE"
+        found["columns"].add(("bronze.crm_subscribers_raw", "MSISDN__c"))
+        self.assertIn("MSISDN__c looks personal", " ".join(access.mistakes(found)))
+
     def test_a_removed_mask_and_filter_are_put_back(self):
         found = matching()
         del found["masks"]["silver.dealers_scd2", "dealer_name"]
@@ -123,6 +139,7 @@ class RoleCheckTest(unittest.TestCase):
         self.assertTrue(check_roles.refused("[INSUFFICIENT_PERMISSIONS] Principal does not have SELECT on Table"))
         self.assertFalse(check_roles.refused("[TABLE_OR_VIEW_NOT_FOUND] The table cannot be found"))
         self.assertFalse(check_roles.refused([["1"]]))
+        self.assertTrue(check_roles.refused("[COLUMN_MASKS_FEATURE_NOT_SUPPORTED.TIME_TRAVEL] Column mask policies are not supported"))
 
 
 if __name__ == "__main__":

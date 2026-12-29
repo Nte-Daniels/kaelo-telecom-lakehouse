@@ -44,7 +44,11 @@ TABLES = {
     "landing_audit": ALL, "subscribers": ALL, "subscribers_scd2": ALL, "subscriber_history": ALL, "cell_towers": ALL,
     "network_events": ALL, "tariff_rates": "Q1", "billing_records": "Q1", "billing_reconciliation": "Q1",
     "sim_daily_activity": "Q2", "sim_box_labels": "Q2", "recharge_events": "Q3", "sim_activations": "Q3", "port_events": "Q3",
-    "sim_dormancy": "Q3", "dealers": "Q3", "dealers_scd2": "Q3"}.items()}
+    "sim_dormancy": "Q3", "dealers": "Q3", "dealers_scd2": "Q3"}.items()} | {
+    f"bronze.{table}": (questions, "Data Engineering", ()) for table, questions in {  # so audit can follow a figure to the record it came from
+    "landing_manifests_raw": ALL, "crm_subscribers_raw": ALL, "network_events_raw": ALL, "tower_reference_raw": ALL,
+    "brms_billing_raw": "Q1", "tariff_reference_raw": "Q1", "recharge_events_raw": "Q3", "crm_activations_raw": "Q3",
+    "crm_port_events_raw": "Q3", "crm_dealers_raw": "Q3"}.items()}
 
 # Tag personal_data: pseudonym (stands for one customer), business (a dealer), staff, or none.
 PERSONAL = {
@@ -52,10 +56,17 @@ PERSONAL = {
     "port_event_id": "pseudonym",
     "dealer_id": "business", "activating_dealer_id": "business", "dealer_name": "business", "approved_by": "staff",
     "plan_name": "none", "state_name": "none", "file_name": "none", "_source_file_name": "none",
+    # As the CRM names them. "Name" is a record number there: of a customer, an activation, a port request or a dealer.
+    "Subscriber_ID__c": "pseudonym", "Dealer_ID__c": "business", "Dealer_Name__c": "business", "Name": "pseudonym",
+    ("bronze.crm_dealers_raw", "Name"): "business", "lga_name": "none", "extract_name": "none",
 }
 # A column with a name like these must be in the list above, so a new one can't slip in unnoticed.
 LOOKS_PERSONAL = re.compile(r"name|number|phone|msisdn|hash|email|address|imei|imsi|nin$|bvn|birth|gender|_by$"
-                            r"|(subscriber|customer|dealer|activation)_id$")
+                            r"|(subscriber|customer|dealer|activation)_id(__c)?$", re.I)
+
+
+def personal(table, column):
+    return PERSONAL.get((table, column)) or PERSONAL.get(column)
 
 
 def member(role):
@@ -80,8 +91,10 @@ FUNCTIONS = {
     "see_question": ("question STRING", "BOOLEAN", f"""{ENGINEERING} OR {member(FINANCE)} OR {member(AUDIT)} OR {member(NIGHTLY)}
         OR ({member(FRAUD)} AND question = 'SIM_BOX') OR ({member(DISTRIBUTION)} AND question = 'DEALER_COMMISSION')"""),
 }
-# In every Silver and Gold table that has the column, so a new table is covered too.
-MASK_EVERYWHERE = {"msisdn_hash": "mask_number", "destination_msisdn_hash": "mask_number", "dealer_name": "mask_dealer_name"}
+# In every table that has the column, so a new table is covered too. _rescued_data holds whatever a file had that
+# we didn't expect, so it could hold a number one day.
+MASK_EVERYWHERE = {"msisdn_hash": "mask_number", "destination_msisdn_hash": "mask_number", "_rescued_data": "mask_number",
+                   "dealer_name": "mask_dealer_name", "Dealer_Name__c": "mask_dealer_name"}
 MASK_ONE = {("gold.dormant_sims", "subscriber_id"): "mask_subscriber"}
 ROW_FILTERS = {"gold.leakage_daily": ("see_question", "question")}
 
@@ -101,7 +114,7 @@ def mistakes(found):
     return ([f"{t}.{c} has a rule, but the column doesn't exist" for t, c in sorted(ruled) if t in built and (t, c) not in columns]
             + [f"{t} isn't listed in TABLES" for t in sorted(built.keys() - TABLES.keys())]
             + [f"{t}.{c} looks personal. Add it to PERSONAL" for t, c in sorted(columns)
-               if LOOKS_PERSONAL.search(c) and c not in PERSONAL])
+               if LOOKS_PERSONAL.search(c) and not personal(t, c)])
 
 
 def wanted_grants(catalog, found):
@@ -145,7 +158,7 @@ def changes(catalog, found):
                 f"SET ROW FILTER {catalog}.governance.{want[0]} ON ({want[1]})" if want else "DROP ROW FILTER")
 
     tags = {(t, None): {"question": TABLES[t][0], "owner": TABLES[t][1]} for t in built if t in TABLES}
-    tags |= {(t, c): {"personal_data": PERSONAL[c]} for t, c in found["columns"] if c in PERSONAL}
+    tags |= {(t, c): {"personal_data": personal(t, c)} for t, c in found["columns"] if personal(t, c)}
     for table, column in sorted(tags.keys() | found["tags"].keys(), key=str):
         want, have = tags.get((table, column), {}), found["tags"].get((table, column), {})
         where = f"ALTER COLUMN {column} " if column else ""
@@ -191,7 +204,7 @@ def read_members():
 
 def read(warehouse, catalog):
     """What is really in Databricks now."""
-    info, ours = f"{catalog}.information_schema", "IN ('silver', 'gold')"
+    info, ours = f"{catalog}.information_schema", "IN ('bronze', 'silver', 'gold')"
 
     def short(function):  # one from another schema keeps its full name, so it never looks like ours
         return function.removeprefix(f"{catalog}.governance.")

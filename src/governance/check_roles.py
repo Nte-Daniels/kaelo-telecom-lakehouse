@@ -26,7 +26,7 @@ MAY_READ = {
     "kaelo_finance": {"gold.leakage_daily", "gold.unbilled_usage", "gold.unbilled_segments", "gold.sim_box_daily", "gold.dealer_risk"},
     "kaelo_fraud": {"gold.leakage_daily", "gold.sim_box_candidates", "gold.sim_box_daily"},
     "kaelo_distribution": {"gold.leakage_daily", "gold.dealer_risk", "gold.dormant_sims"},
-    "kaelo_audit": {"gold.*", "silver.*"},
+    "kaelo_audit": {"gold.*", "silver.*", "bronze.*"},
 }
 SEES = {
     "kaelo_finance": ("UNBILLED_USAGE", "SIM_BOX", "DEALER_COMMISSION"),
@@ -38,8 +38,10 @@ LEAKAGE = "SELECT question, count(*), sum(amount_ngn) FROM {c}.gold.leakage_dail
 # How many values a role can really see: 0 if all are hidden, None if it can't open the table.
 REAL = "SELECT count_if({column} <> 'HIDDEN') FROM {c}.{table}"
 HASHES = [("silver." + t, "msisdn_hash") for t in ("network_events", "recharge_events", "billing_records", "subscribers", "subscribers_scd2",
-          "subscriber_history", "sim_daily_activity", "sim_box_labels")] + [("silver.network_events", "destination_msisdn_hash")]
-NAMES = [("silver.dealers", "dealer_name"), ("silver.dealers_scd2", "dealer_name")]
+          "subscriber_history", "sim_daily_activity", "sim_box_labels")] + [("silver.network_events", "destination_msisdn_hash")] + [
+          ("bronze." + t, "msisdn_hash") for t in ("network_events_raw", "recharge_events_raw", "brms_billing_raw", "crm_subscribers_raw")] + [
+          ("bronze.network_events_raw", "destination_msisdn_hash")]
+NAMES = [("silver.dealers", "dealer_name"), ("silver.dealers_scd2", "dealer_name"), ("bronze.crm_dealers_raw", "Dealer_Name__c")]
 CUSTOMERS = [("gold.dormant_sims", "subscriber_id"), ("gold.sim_box_candidates", "subscriber_id")]
 SEES_REAL = {"kaelo_finance": [], "kaelo_fraud": [CUSTOMERS[1]], "kaelo_distribution": [], "kaelo_audit": NAMES + CUSTOMERS}
 # All must be refused. If one ever works, access.py --apply puts the rule back; drop the extra table or function by hand.
@@ -50,13 +52,14 @@ ATTACKS = {
     "make a table": "CREATE TABLE {c}.gold.role_check (x INT)",
     "make a function": "CREATE FUNCTION {c}.governance.role_check() RETURNS INT RETURN 1",
     "list the landed files": "LIST '/Volumes/{c}/bronze/raw_landing'",
+    "read a version from before the masks": "SELECT * FROM {c}.bronze.crm_subscribers_raw VERSION AS OF 1 LIMIT 1",
 }
 # GitHub's nightly identity, only in production. It lands the files, so it may list them.
 NIGHTLY = "kaelo_nightly"
 MAY_READ_IN_PROD = {NIGHTLY: {"gold.leakage_daily", "silver.landing_audit"}}
 SEES[NIGHTLY] = SEES["kaelo_finance"]
 SEES_REAL[NIGHTLY] = []
-REFUSED = re.compile(r"INSUFFICIENT_PERMISSIONS|PERMISSION_DENIED|does not have|not authorized|not the owner|UNAUTHORIZED", re.I)
+REFUSED = re.compile(r"INSUFFICIENT_PERMISSIONS|PERMISSION_DENIED|does not have|not authorized|not the owner|UNAUTHORIZED|COLUMN_MASKS_FEATURE_NOT_SUPPORTED", re.I)
 
 
 def refused(answer):
@@ -78,7 +81,7 @@ def judge(role, answers, objects, truth):
     real = {key for key, answer in values.items() if isinstance(answer, list) and answer[0][0] != "0"}
     return [
         (f"opens its {len(allowed)} tables", [f"{t}: {opened[t]}" for t in allowed if isinstance(opened[t], str)]),
-        (f"is refused the other {len(objects) - len(allowed)}, hidden copies and Bronze included",
+        (f"is refused the other {len(objects) - len(allowed)}, hidden copies included",
          [f"{t}: {opened[t] if isinstance(opened[t], str) else 'OPENED'}" for t in objects if not may(t) and not refused(opened[t])]),
         (f"sees {', '.join(SEES[role])} in leakage_daily, with the right totals",
          [f"got {sorted(seen)}"] if seen != {row for row in truth if row[0] in SEES[role]} else []),
